@@ -1,0 +1,696 @@
+// Game simulation: state, entities, commands and the per-frame update.
+// No DOM access here, so it can also run headless (node) for testing.
+import { MAP_W, MAP_H, UNITS, BUILDINGS, TILE_RES, R, CARRY, FARM_RATE, START_RES, POP_MAX, INTERACT, RES_TYPES } from './config.js';
+import { generateMap, passable, idx, inBounds, TC_POS, findNearestResource } from './map.js';
+import { findPath } from './path.js';
+
+const SAVE_VERSION = 1;
+
+// ---------- state ----------
+
+export function newGame(seed = (Math.random() * 1e9) | 0) {
+  const map = generateMap(seed);
+  const state = {
+    version: SAVE_VERSION, seed, time: 0, nextId: 1, map,
+    ents: [], byId: new Map(), projectiles: [],
+    players: [0, 1].map(i => ({ res: { ...START_RES }, pop: 0, popCap: 0, isAI: i === 1, lastAlert: -99 })),
+    explored: new Uint8Array(MAP_W * MAP_H),
+    visible: new Uint8Array(MAP_W * MAP_H),
+    fogT: 0, checkT: 0,
+    winner: -1,
+    events: [], dirtyTiles: [],
+    ai: null,
+  };
+  for (let p = 0; p < 2; p++) {
+    const { tx, ty } = TC_POS[p];
+    const tc = addBuilding(state, 'towncenter', p, tx, ty, true);
+    const sx = p === 0 ? tx + 4.5 : tx - 1.5, sy = p === 0 ? ty - 0.5 : ty + 3.5;
+    for (let k = 0; k < 3; k++) spawnUnit(state, 'villager', p, sx + (k - 1) * 0.0, sy + (k - 1) * 1.0);
+    tc.rally = null;
+  }
+  recountPop(state);
+  updateFog(state);
+  return state;
+}
+
+export function serialize(state) {
+  const m = state.map;
+  return JSON.stringify({
+    ...state, byId: undefined, events: [], dirtyTiles: [], visible: undefined,
+    map: { terrain: Array.from(m.terrain), res: Array.from(m.res), amt: Array.from(m.amt) },
+    explored: Array.from(state.explored),
+  });
+}
+
+export function deserialize(json) {
+  const d = JSON.parse(json);
+  if (d.version !== SAVE_VERSION) throw new Error('Save version mismatch');
+  const n = MAP_W * MAP_H;
+  d.map = {
+    w: MAP_W, h: MAP_H,
+    terrain: Uint8Array.from(d.map.terrain), res: Uint8Array.from(d.map.res), amt: Uint16Array.from(d.map.amt),
+    block: new Uint8Array(n), occ: new Int32Array(n),
+  };
+  d.explored = Uint8Array.from(d.explored);
+  d.visible = new Uint8Array(n);
+  d.byId = new Map();
+  d.events = []; d.dirtyTiles = []; d.projectiles = d.projectiles || [];
+  for (const e of d.ents) {
+    d.byId.set(e.id, e);
+    if (e.kind === 'b') markFootprint(d, e, true);
+  }
+  recountPop(d);
+  updateFog(d);
+  return d;
+}
+
+export const get = (state, id) => state.byId.get(id);
+
+// ---------- entities ----------
+
+export function spawnUnit(state, type, owner, x, y) {
+  const def = UNITS[type];
+  const u = { id: state.nextId++, kind: 'u', type, owner, x, y, hp: def.hp, task: null, path: null, pathKey: '', repath: 0, cd: 0, carry: { res: null, n: 0 }, acc: 0, scan: Math.random() * 0.5, face: 1 };
+  state.ents.push(u); state.byId.set(u.id, u);
+  return u;
+}
+
+export function addBuilding(state, type, owner, tx, ty, done = false) {
+  const def = BUILDINGS[type];
+  const b = { id: state.nextId++, kind: 'b', type, owner, tx, ty, size: def.size, hp: done ? def.hp : 1, progress: done ? 1 : 0, done, queue: [], rally: null, cd: 0 };
+  if (type === 'farm') { b.food = def.food; b.farmer = 0; }
+  state.ents.push(b); state.byId.set(b.id, b);
+  markFootprint(state, b, true);
+  // push units out of the footprint
+  if (!def.walkable) for (const u of state.ents) if (u.kind === 'u' && inRect(u.x, u.y, rectOf(b))) {
+    const t = nearestFreeTile(state.map, Math.floor(u.x), Math.floor(u.y));
+    if (t) { u.x = t[0] + 0.5; u.y = t[1] + 0.5; u.path = null; }
+  }
+  return b;
+}
+
+function markFootprint(state, b, on) {
+  const walk = BUILDINGS[b.type].walkable;
+  for (let y = b.ty; y < b.ty + b.size; y++) for (let x = b.tx; x < b.tx + b.size; x++) {
+    const i = idx(x, y);
+    state.map.occ[i] = on ? b.id : 0;
+    state.map.block[i] = on && !walk ? 1 : 0;
+  }
+}
+
+export const rectOf = b => ({ x: b.tx, y: b.ty, w: b.size, h: b.size });
+const inRect = (x, y, r) => x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
+export function distToRect(x, y, r) {
+  const dx = Math.max(r.x - x, 0, x - (r.x + r.w));
+  const dy = Math.max(r.y - y, 0, y - (r.y + r.h));
+  return Math.hypot(dx, dy);
+}
+export const centerOf = e => e.kind === 'u' ? [e.x, e.y] : [e.tx + e.size / 2, e.ty + e.size / 2];
+export const maxHp = e => (e.kind === 'u' ? UNITS : BUILDINGS)[e.type].hp;
+
+function nearestFreeTile(map, x, y, maxR = 12) {
+  for (let r = 0; r <= maxR; r++) {
+    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+      if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+      if (passable(map, x + dx, y + dy)) return [x + dx, y + dy];
+    }
+  }
+  return null;
+}
+
+function kill(state, e) {
+  e.hp = 0; e.dead = true;
+  if (e.kind === 'b') markFootprint(state, e, false);
+  state.events.push({ type: 'death', kind: e.kind, owner: e.owner, x: centerOf(e)[0], y: centerOf(e)[1] });
+}
+
+export function recountPop(state) {
+  for (const p of state.players) { p.pop = 0; p.popCap = 0; }
+  for (const e of state.ents) {
+    if (e.dead) continue;
+    const p = state.players[e.owner];
+    if (e.kind === 'u') p.pop++;
+    else if (e.done && BUILDINGS[e.type].pop) p.popCap += BUILDINGS[e.type].pop;
+  }
+  for (const p of state.players) p.popCap = Math.min(POP_MAX, p.popCap);
+}
+
+// ---------- economy helpers ----------
+
+export function canAfford(state, owner, cost) {
+  const r = state.players[owner].res;
+  return Object.entries(cost).every(([k, v]) => r[k] >= v);
+}
+function pay(state, owner, cost, sign = 1) {
+  const r = state.players[owner].res;
+  for (const [k, v] of Object.entries(cost)) r[k] -= v * sign;
+}
+export function missing(state, owner, cost) {
+  const r = state.players[owner].res;
+  return Object.entries(cost).filter(([k, v]) => r[k] < v).map(([k]) => k);
+}
+
+export function canPlace(state, type, tx, ty, owner, { gap = 0, needExplored = false } = {}) {
+  const s = BUILDINGS[type].size;
+  for (let y = ty - gap; y < ty + s + gap; y++) for (let x = tx - gap; x < tx + s + gap; x++) {
+    if (!inBounds(x, y)) return false;
+    const i = idx(x, y);
+    const inner = x >= tx && y >= ty && x < tx + s && y < ty + s;
+    if (inner) {
+      if (state.map.terrain[i] !== 0 || state.map.res[i] || state.map.occ[i]) return false;
+      if (needExplored && !state.explored[i]) return false;
+    } else if (state.map.occ[i] || state.map.res[i] === R.GOLD || state.map.res[i] === R.STONE) return false;
+  }
+  return true;
+}
+
+// ---------- commands (used by UI and AI) ----------
+
+export function cmdPlaceBuilding(state, owner, type, tx, ty, builderIds) {
+  const def = BUILDINGS[type];
+  if (!canPlace(state, type, tx, ty, owner, { needExplored: owner === 0 })) return { ok: false, reason: 'Cannot build there' };
+  if (!canAfford(state, owner, def.cost)) return { ok: false, reason: 'Not enough ' + missing(state, owner, def.cost).join(' & ') };
+  pay(state, owner, def.cost);
+  const b = addBuilding(state, type, owner, tx, ty, false);
+  cmdBuild(state, builderIds, b.id);
+  return { ok: true, building: b };
+}
+
+export function cmdTrain(state, bid, utype) {
+  const b = get(state, bid);
+  if (!b || !b.done) return { ok: false, reason: 'Not ready' };
+  const def = UNITS[utype];
+  if (b.queue.length >= 5) return { ok: false, reason: 'Queue full' };
+  if (!canAfford(state, b.owner, def.cost)) return { ok: false, reason: 'Not enough ' + missing(state, b.owner, def.cost).join(' & ') };
+  pay(state, b.owner, def.cost);
+  b.queue.push({ type: utype, t: 0 });
+  return { ok: true };
+}
+
+export function cmdCancelTrain(state, bid, i) {
+  const b = get(state, bid);
+  if (!b || !b.queue[i]) return;
+  pay(state, b.owner, UNITS[b.queue[i].type].cost, -1);
+  b.queue.splice(i, 1);
+}
+
+function units(state, ids) { return ids.map(id => get(state, id)).filter(u => u && u.kind === 'u' && !u.dead); }
+
+export function cmdStop(state, ids) { for (const u of units(state, ids)) { u.task = null; u.path = null; } }
+
+export function cmdMove(state, ids, x, y, attackMove = false) {
+  const us = units(state, ids);
+  const slots = formationSlots(state.map, x, y, us.length);
+  us.sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y));
+  us.forEach((u, i) => {
+    const [sx, sy] = slots[i] || [x, y];
+    u.task = attackMove && UNITS[u.type].military ? { k: 'amove', x: sx, y: sy } : { k: 'move', x: sx, y: sy };
+    u.path = null;
+  });
+}
+
+function formationSlots(map, x, y, n) {
+  const out = [];
+  const cx = Math.floor(x), cy = Math.floor(y);
+  if (passable(map, cx, cy)) out.push([x, y]);
+  for (let r = 1; out.length < n && r < 10; r++) {
+    for (let dy = -r; dy <= r && out.length < n; dy++) for (let dx = -r; dx <= r && out.length < n; dx++) {
+      if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+      if (passable(map, cx + dx, cy + dy)) out.push([cx + dx + 0.5, cy + dy + 0.5]);
+    }
+  }
+  return out;
+}
+
+export function cmdGather(state, ids, tx, ty) {
+  const t = state.map.res[idx(tx, ty)];
+  if (!t) return;
+  const res = TILE_RES[t].res;
+  for (const u of units(state, ids)) {
+    if (u.type !== 'villager') { cmdMove(state, [u.id], tx + 0.5, ty + 0.5); continue; }
+    if (u.carry.res !== res) u.carry = { res, n: 0 };
+    u.task = { k: 'gather', res, tx, ty, ph: 'go' };
+    u.path = null;
+  }
+}
+
+export function cmdBuild(state, ids, bid) {
+  for (const u of units(state, ids)) {
+    if (u.type !== 'villager') continue;
+    u.task = { k: 'build', id: bid }; u.path = null;
+  }
+}
+
+export function cmdFarm(state, ids, fid) {
+  const f = get(state, fid);
+  const vs = units(state, ids).filter(u => u.type === 'villager');
+  if (!f || !vs.length) return;
+  const u = vs[0];
+  if (u.carry.res !== 'food') u.carry = { res: 'food', n: 0 };
+  f.farmer = u.id;
+  u.task = { k: 'farm', id: fid, ph: 'go' }; u.path = null;
+  if (vs.length > 1) cmdMove(state, vs.slice(1).map(v => v.id), f.tx + 1, f.ty + 1);
+}
+
+export function cmdDropoff(state, ids, bid) {
+  for (const u of units(state, ids)) {
+    if (u.type !== 'villager' || !u.carry.n) continue;
+    u.task = { k: 'drop', id: bid }; u.path = null;
+  }
+}
+
+export function cmdAttack(state, ids, tid) {
+  for (const u of units(state, ids)) { u.task = { k: 'attack', id: tid }; u.path = null; }
+}
+
+// ---------- update ----------
+
+export function update(state, dt) {
+  if (state.winner >= 0) return;
+  state.time += dt;
+  for (const e of state.ents) {
+    if (e.dead) continue;
+    if (e.kind === 'u') updateUnit(state, e, dt); else updateBuilding(state, e, dt);
+  }
+  separate(state, dt);
+  updateProjectiles(state, dt);
+  if (state.ents.some(e => e.dead)) {
+    state.ents = state.ents.filter(e => { if (e.dead) state.byId.delete(e.id); return !e.dead; });
+    recountPop(state);
+  }
+  state.fogT -= dt;
+  if (state.fogT <= 0) { state.fogT = 0.25; updateFog(state); }
+  state.checkT -= dt;
+  if (state.checkT <= 0) { state.checkT = 1; recountPop(state); checkWin(state); }
+}
+
+function checkWin(state) {
+  for (let p = 0; p < 2; p++) {
+    const alive = state.ents.some(e => e.owner === p && !e.dead && (e.type === 'towncenter' || e.type === 'villager'));
+    if (!alive) { state.winner = 1 - p; state.events.push({ type: 'gameover', winner: 1 - p }); }
+  }
+}
+
+function updateFog(state) {
+  const vis = state.visible; vis.fill(0);
+  for (const e of state.ents) {
+    if (e.owner !== 0 || e.dead) continue;
+    const sight = e.kind === 'u' ? UNITS[e.type].sight : (e.done ? BUILDINGS[e.type].sight : 2);
+    const [cx, cy] = centerOf(e);
+    const r = sight + (e.kind === 'b' ? e.size / 2 : 0);
+    const x0 = Math.max(0, Math.floor(cx - r)), x1 = Math.min(MAP_W - 1, Math.floor(cx + r));
+    const y0 = Math.max(0, Math.floor(cy - r)), y1 = Math.min(MAP_H - 1, Math.floor(cy + r));
+    const r2 = r * r;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const dx = x + 0.5 - cx, dy = y + 0.5 - cy;
+      if (dx * dx + dy * dy <= r2) { const i = y * MAP_W + x; vis[i] = 1; state.explored[i] = 1; }
+    }
+  }
+}
+
+export function isVisibleTo0(state, e) {
+  if (e.owner === 0) return true;
+  if (e.kind === 'u') return state.visible[idx(Math.floor(e.x), Math.floor(e.y))] === 1;
+  // buildings: seen once explored
+  for (let y = e.ty; y < e.ty + e.size; y++) for (let x = e.tx; x < e.tx + e.size; x++) if (state.explored[idx(x, y)]) return true;
+  return false;
+}
+
+// ---- movement ----
+
+// Move unit towards a rect until within range. Returns 'arrived' | 'moving' | 'fail'.
+function approach(state, u, rect, range, dt, moving = false) {
+  const d = distToRect(u.x, u.y, rect);
+  if (d <= range) { u.path = null; return 'arrived'; }
+  const key = rect.x + ',' + rect.y + ',' + rect.w;
+  u.repath -= dt;
+  if (!u.path || u.pathKey !== key && (!moving || u.repath <= 0)) {
+    // range 0 = walk onto the rect (findPath falls back to "adjacent" if it is fully blocked)
+    const { path, reached } = findPath(state.map, u.x, u.y, { ...rect, adjacent: range > 0.01 });
+    u.path = path; u.pathKey = key; u.reached = reached; u.repath = 0.6;
+  }
+  if (!u.path.length) {
+    // at end of path but not in range: if target was unreachable, give up; else nudge straight to it
+    if (!u.reached) return 'fail';
+    const [tx, ty] = [Math.max(rect.x, Math.min(u.x, rect.x + rect.w)), Math.max(rect.y, Math.min(u.y, rect.y + rect.h))];
+    stepTowards(u, tx, ty, dt);
+    return distToRect(u.x, u.y, rect) <= range + 0.05 ? 'arrived' : 'moving';
+  }
+  followPath(u, dt);
+  return 'moving';
+}
+
+function stepTowards(u, x, y, dt) {
+  const dx = x - u.x, dy = y - u.y, d = Math.hypot(dx, dy);
+  const s = UNITS[u.type].speed * dt;
+  if (d <= s) { u.x = x; u.y = y; return true; }
+  u.x += dx / d * s; u.y += dy / d * s;
+  if (Math.abs(dx) > 0.01) u.face = dx > 0 ? 1 : -1;
+  return false;
+}
+
+function followPath(u, dt) {
+  let budget = dt;
+  while (u.path.length && budget > 0) {
+    const [px, py] = u.path[0];
+    const d = Math.hypot(px - u.x, py - u.y);
+    const s = UNITS[u.type].speed * budget;
+    if (d <= s) { u.x = px; u.y = py; u.path.shift(); budget -= d / UNITS[u.type].speed; }
+    else { stepTowards(u, px, py, budget); budget = 0; }
+  }
+  u.moving = true;
+}
+
+function separate(state, dt) {
+  const us = state.ents.filter(e => e.kind === 'u' && !e.dead);
+  for (let i = 0; i < us.length; i++) {
+    const a = us[i];
+    for (let j = i + 1; j < us.length; j++) {
+      const b = us[j];
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const min = UNITS[a.type].radius + UNITS[b.type].radius;
+      if (Math.abs(dx) > min || Math.abs(dy) > min) continue;
+      const d = Math.hypot(dx, dy);
+      if (d >= min) continue;
+      const wa = a.working ? 0 : 1, wb = b.working ? 0 : 1;
+      if (!wa && !wb) continue;
+      const push = Math.min((min - d) * 0.5, 1.5 * dt);
+      const nx = d > 0.001 ? dx / d : Math.random() - 0.5, ny = d > 0.001 ? dy / d : Math.random() - 0.5;
+      nudge(state, a, -nx * push * wa / (wa + wb) * 2, -ny * push * wa / (wa + wb) * 2);
+      nudge(state, b, nx * push * wb / (wa + wb) * 2, ny * push * wb / (wa + wb) * 2);
+    }
+  }
+}
+function nudge(state, u, dx, dy) {
+  const nx = u.x + dx, ny = u.y + dy;
+  if (passable(state.map, Math.floor(nx), Math.floor(ny)) || (Math.floor(nx) === Math.floor(u.x) && Math.floor(ny) === Math.floor(u.y))) { u.x = nx; u.y = ny; }
+}
+
+// ---- unit behaviour ----
+
+function updateUnit(state, u, dt) {
+  const def = UNITS[u.type];
+  u.cd = Math.max(0, u.cd - dt);
+  u.moving = false; u.working = false;
+  const t = u.task;
+  if (!t) { idleBehaviour(state, u, dt); return; }
+  switch (t.k) {
+    case 'move': {
+      const r = approach(state, u, { x: Math.floor(t.x), y: Math.floor(t.y), w: 1, h: 1 }, 0, dt);
+      if (r === 'arrived') { if (stepTowards(u, t.x, t.y, dt)) u.task = null; }
+      else if (r === 'fail') u.task = null;
+      break;
+    }
+    case 'amove': {
+      u.scan -= dt;
+      if (u.scan <= 0) {
+        u.scan = 0.4;
+        const enemy = findEnemy(state, u, def.sight, true);
+        if (enemy) { u.task = { k: 'attack', id: enemy.id, resume: t }; u.path = null; break; }
+      }
+      const r = approach(state, u, { x: Math.floor(t.x), y: Math.floor(t.y), w: 1, h: 1 }, 0.3, dt);
+      if (r !== 'moving') u.task = null;
+      break;
+    }
+    case 'attack': doAttack(state, u, t, dt); break;
+    case 'gather': doGather(state, u, t, dt); break;
+    case 'farm': doFarm(state, u, t, dt); break;
+    case 'build': doBuild(state, u, t, dt); break;
+    case 'drop': {
+      const b = get(state, t.id);
+      if (!b || !b.done) { u.task = null; break; }
+      const r = approach(state, u, rectOf(b), INTERACT, dt);
+      if (r === 'arrived') { deposit(state, u); u.task = null; }
+      else if (r === 'fail') u.task = null;
+      break;
+    }
+  }
+}
+
+function idleBehaviour(state, u, dt) {
+  if (!UNITS[u.type].military) return;
+  u.scan -= dt;
+  if (u.scan > 0) return;
+  u.scan = 0.5;
+  const enemy = findEnemy(state, u, UNITS[u.type].sight, true);
+  if (enemy) { u.task = { k: 'attack', id: enemy.id, resume: { k: 'move', x: u.x, y: u.y }, leash: 1 }; u.path = null; }
+}
+
+function findEnemy(state, u, range, includeBuildings) {
+  let best = null, bestD = Infinity;
+  for (const e of state.ents) {
+    if (e.dead || e.owner === u.owner) continue;
+    if (e.kind === 'b' && (!includeBuildings || e.type === 'farm')) continue;
+    const d = e.kind === 'u' ? Math.hypot(e.x - u.x, e.y - u.y) : distToRect(u.x, u.y, rectOf(e)) + 3; // prefer units
+    if (d < bestD && d <= range + (e.kind === 'b' ? 3 : 0)) { best = e; bestD = d; }
+  }
+  return best;
+}
+
+function doAttack(state, u, t, dt) {
+  const def = UNITS[u.type];
+  const target = get(state, t.id);
+  if (!target || target.dead) {
+    u.task = t.resume || null; u.path = null;
+    if (!u.task && def.military) idleBehaviour(state, u, 1);
+    return;
+  }
+  // leash: idle units that auto-engaged don't chase forever
+  if (t.leash && t.resume && Math.hypot(u.x - t.resume.x, u.y - t.resume.y) > def.sight + 4) { u.task = t.resume; u.path = null; return; }
+  let inRange;
+  if (target.kind === 'u') {
+    const d = Math.hypot(target.x - u.x, target.y - u.y) - def.radius - UNITS[target.type].radius;
+    if (d <= def.range) { inRange = true; u.path = null; }
+    else {
+      const r = approach(state, u, { x: Math.floor(target.x), y: Math.floor(target.y), w: 1, h: 1 }, 0, dt, true);
+      if (r === 'fail') { u.task = t.resume || null; return; }
+      inRange = Math.hypot(target.x - u.x, target.y - u.y) - def.radius - UNITS[target.type].radius <= def.range;
+    }
+  } else {
+    const r = approach(state, u, rectOf(target), Math.max(def.range, INTERACT), dt);
+    if (r === 'fail') { u.task = t.resume || null; return; }
+    inRange = r === 'arrived';
+  }
+  if (inRange) {
+    u.working = true;
+    const [tx] = centerOf(target);
+    u.face = tx >= u.x ? 1 : -1;
+    if (u.cd <= 0) {
+      u.cd = def.cooldown;
+      u.swing = 0.25;
+      if (def.projectile) shoot(state, u.x, u.y, target, def.attack, u.owner);
+      else damage(state, target, def.attack, u);
+    }
+  }
+}
+
+function shoot(state, x, y, target, dmg, owner) {
+  state.projectiles.push({ x, y, sx: x, sy: y, tid: target.id, dmg, owner, life: 3 });
+}
+
+function updateProjectiles(state, dt) {
+  for (const p of state.projectiles) {
+    const t = get(state, p.tid);
+    p.life -= dt;
+    if (!t || t.dead) { p.life = 0; continue; }
+    const [tx, ty] = centerOf(t);
+    const dx = tx - p.x, dy = ty - p.y, d = Math.hypot(dx, dy);
+    const s = 9 * dt;
+    if (d <= s + (t.kind === 'b' ? t.size / 2 : 0.1)) { damage(state, t, p.dmg, { owner: p.owner }); p.life = 0; }
+    else { p.x += dx / d * s; p.y += dy / d * s; }
+  }
+  state.projectiles = state.projectiles.filter(p => p.life > 0);
+}
+
+function damage(state, target, amount, attacker) {
+  if (target.dead) return;
+  const def = target.kind === 'u' ? UNITS[target.type] : BUILDINGS[target.type];
+  target.hp -= Math.max(1, amount - (def.armor || 0));
+  target.hitT = 0.15;
+  if (target.owner === 0 && attacker.owner === 1 && state.time - state.players[0].lastAlert > 20) {
+    state.players[0].lastAlert = state.time;
+    const [x, y] = centerOf(target);
+    state.events.push({ type: 'attacked', x, y });
+  }
+  // retaliate
+  if (target.kind === 'u' && attacker.id && !attacker.dead && UNITS[target.type].military && (!target.task || target.task.k === 'move' && target.owner === 1)) {
+    target.task = { k: 'attack', id: attacker.id, resume: target.task || { k: 'move', x: target.x, y: target.y }, leash: 1 };
+    target.path = null;
+  }
+  if (target.hp <= 0) kill(state, target);
+}
+
+// ---- economy behaviour ----
+
+function nearestDropoff(state, u, res) {
+  let best = null, bestD = Infinity;
+  for (const e of state.ents) {
+    if (e.kind !== 'b' || e.owner !== u.owner || !e.done || e.dead) continue;
+    const dr = BUILDINGS[e.type].dropoff;
+    if (!dr || !dr.includes(res)) continue;
+    const d = distToRect(u.x, u.y, rectOf(e));
+    if (d < bestD) { best = e; bestD = d; }
+  }
+  return best;
+}
+
+function deposit(state, u) {
+  if (u.carry.n > 0 && u.carry.res) state.players[u.owner].res[u.carry.res] += u.carry.n;
+  u.carry.n = 0; u.acc = 0;
+}
+
+function goDrop(state, u, t, dt) {
+  const b = (t.drop && get(state, t.drop)) || nearestDropoff(state, u, u.carry.res);
+  if (!b || b.dead) { t.drop = 0; return 'none'; }
+  t.drop = b.id;
+  const r = approach(state, u, rectOf(b), INTERACT, dt);
+  if (r === 'arrived') { deposit(state, u); t.drop = 0; return 'done'; }
+  if (r === 'fail') { t.drop = 0; return 'none'; }
+  return 'moving';
+}
+
+function doGather(state, u, t, dt) {
+  const map = state.map;
+  if (t.ph === 'drop') {
+    const r = goDrop(state, u, t, dt);
+    if (r === 'done') { t.ph = 'go'; u.path = null; }
+    else if (r === 'none') u.task = null;
+    return;
+  }
+  const i = idx(t.tx, t.ty);
+  const tr = map.res[i];
+  if (!tr || TILE_RES[tr].res !== t.res) {
+    const next = findNearestResource(map, t.tx + 0.5, t.ty + 0.5, t.res, 10);
+    if (next) { t.tx = next.tx; t.ty = next.ty; t.ph = 'go'; u.path = null; }
+    else if (u.carry.n > 0) { t.ph = 'drop'; t.last = true; u.path = null; }
+    else u.task = null;
+    return;
+  }
+  if (t.ph === 'go') {
+    const r = approach(state, u, { x: t.tx, y: t.ty, w: 1, h: 1 }, INTERACT, dt);
+    if (r === 'arrived') t.ph = 'work';
+    else if (r === 'fail') {
+      // try another tile of the same kind
+      const next = findNearestResource(map, u.x, u.y, t.res, 10, (x, y) => x === t.tx && y === t.ty);
+      if (next && !t.retried) { t.tx = next.tx; t.ty = next.ty; t.retried = true; u.path = null; }
+      else u.task = null;
+    }
+    return;
+  }
+  // work
+  u.working = true;
+  u.face = t.tx + 0.5 >= u.x ? 1 : -1;
+  u.acc += TILE_RES[tr].rate * dt;
+  while (u.acc >= 1 && map.amt[i] > 0 && u.carry.n < CARRY) {
+    u.acc -= 1; map.amt[i]--; u.carry.n++;
+  }
+  if (map.amt[i] <= 0) { map.res[i] = R.NONE; map.amt[i] = 0; state.dirtyTiles.push(i); }
+  if (u.carry.n >= CARRY) { t.ph = 'drop'; u.path = null; }
+}
+
+function doFarm(state, u, t, dt) {
+  const f = get(state, t.id);
+  if (!f || f.dead) {
+    if (u.carry.n > 0) { u.task = { k: 'gather', res: 'food', tx: -1, ty: -1, ph: 'drop' }; return; }
+    u.task = null; return;
+  }
+  if (f.farmer && f.farmer !== u.id) { const other = get(state, f.farmer); if (other && other.task && other.task.id === f.id) { u.task = null; return; } }
+  f.farmer = u.id;
+  if (t.ph === 'drop') {
+    const r = goDrop(state, u, t, dt);
+    if (r === 'done') { t.ph = 'go'; u.path = null; }
+    else if (r === 'none') u.task = null;
+    return;
+  }
+  if (t.ph === 'go') {
+    const r = approach(state, u, rectOf(f), 0, dt);
+    if (r === 'arrived') t.ph = 'work'; else if (r === 'fail') u.task = null;
+    return;
+  }
+  u.working = true;
+  u.acc += FARM_RATE * dt;
+  while (u.acc >= 1 && f.food > 0 && u.carry.n < CARRY) { u.acc -= 1; f.food--; u.carry.n++; }
+  if (f.food <= 0) { kill(state, f); t.ph = 'drop'; u.path = null; return; }
+  if (u.carry.n >= CARRY) { t.ph = 'drop'; u.path = null; }
+}
+
+function doBuild(state, u, t, dt) {
+  const b = get(state, t.id);
+  if (!b || b.dead || b.done) { afterBuild(state, u, b); return; }
+  const r = approach(state, u, rectOf(b), INTERACT, dt);
+  if (r === 'fail') { u.task = null; return; }
+  if (r !== 'arrived') return;
+  u.working = true;
+  const def = BUILDINGS[b.type];
+  b.progress += dt / def.buildTime;
+  b.hp = Math.min(def.hp, b.hp + def.hp * dt / def.buildTime);
+  if (b.progress >= 1) {
+    b.progress = 1; b.done = true;
+    recountPop(state);
+    state.events.push({ type: 'built', owner: b.owner, building: b.type });
+    afterBuild(state, u, b);
+  }
+}
+
+function afterBuild(state, u, b) {
+  u.task = null; u.path = null;
+  if (b && !b.dead && b.done && b.type === 'farm' && (!b.farmer || !get(state, b.farmer) || get(state, b.farmer).task?.id !== b.id)) {
+    cmdFarm(state, [u.id], b.id); return;
+  }
+  // help with another unfinished building nearby
+  for (const e of state.ents) {
+    if (e.kind === 'b' && e.owner === u.owner && !e.done && !e.dead && distToRect(u.x, u.y, rectOf(e)) < 6) { u.task = { k: 'build', id: e.id }; return; }
+  }
+}
+
+// ---- buildings ----
+
+function updateBuilding(state, b, dt) {
+  if (!b.done) return;
+  const def = BUILDINGS[b.type];
+  if (def.attack) {
+    b.cd -= dt;
+    if (b.cd <= 0) {
+      const [cx, cy] = centerOf(b);
+      let best = null, bestD = Infinity;
+      for (const e of state.ents) {
+        if (e.kind !== 'u' || e.owner === b.owner || e.dead) continue;
+        const d = Math.hypot(e.x - cx, e.y - cy) - b.size / 2;
+        if (d <= def.range && d < bestD) { best = e; bestD = d; }
+      }
+      if (best) { b.cd = def.cooldown; shoot(state, cx, cy - 0.4, best, def.attack, b.owner); }
+    }
+  }
+  const q = b.queue[0];
+  if (q) {
+    const p = state.players[b.owner];
+    q.t = Math.min(UNITS[q.type].time, q.t + dt);
+    q.blocked = q.t >= UNITS[q.type].time && p.pop >= p.popCap;
+    if (q.t >= UNITS[q.type].time && !q.blocked) {
+      const spot = spawnSpot(state, b);
+      const u = spawnUnit(state, q.type, b.owner, spot[0], spot[1]);
+      p.pop++;
+      b.queue.shift();
+      if (b.rally) {
+        if (b.rally.res && u.type === 'villager') cmdGather(state, [u.id], b.rally.tx, b.rally.ty);
+        else cmdMove(state, [u.id], b.rally.x, b.rally.y);
+      }
+      state.events.push({ type: 'trained', owner: b.owner, unit: q.type, id: u.id });
+    }
+  }
+}
+
+function spawnSpot(state, b) {
+  const target = b.rally ? [b.rally.x, b.rally.y] : [b.tx + b.size / 2, b.ty + b.size + 1];
+  let best = null, bestD = Infinity;
+  for (let y = b.ty - 1; y <= b.ty + b.size; y++) for (let x = b.tx - 1; x <= b.tx + b.size; x++) {
+    if (inRect(x + 0.5, y + 0.5, rectOf(b)) || !passable(state.map, x, y)) continue;
+    const d = Math.hypot(x + 0.5 - target[0], y + 0.5 - target[1]);
+    if (d < bestD) { best = [x + 0.5, y + 0.5]; bestD = d; }
+  }
+  if (best) return best;
+  const t = nearestFreeTile(state.map, b.tx, b.ty + b.size);
+  return t ? [t[0] + 0.5, t[1] + 0.5] : [b.tx + 0.5, b.ty + b.size + 0.5];
+}
+
+export { RES_TYPES };

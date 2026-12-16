@@ -1,0 +1,38 @@
+# Sandtable
+
+A small real-time strategy game for the browser, built for touch screens and offline play.
+It is a Progressive Web App: plain HTML, CSS and JavaScript with no build step and no dependencies.
+
+## Play
+
+Open the GitHub Pages URL in Safari on iPhone, tap **Share → Add to Home Screen**, then launch it from the icon.
+After the first launch it runs fully offline.
+
+## Controls
+
+- Tap a unit to select it; double-tap selects all units of that type on screen; ⬚ then drag = box select
+- With units selected: tap ground = move, tap tree/mine/bush = gather, tap enemy = attack
+- Drag to scroll, pinch to zoom, tap the minimap to jump
+- Villagers build: choose a building, tap the map, confirm with ✓
+
+## Structure
+
+| File | Purpose |
+|---|---|
+| `js/config.js` | All balance numbers: units, buildings, costs, rates |
+| `js/map.js` | Map generation (mirrored for fairness) and tile helpers |
+| `js/path.js` | A* pathfinding |
+| `js/sim.js` | Game state, commands and simulation (no DOM, runs in node too) |
+| `js/ai.js` | Computer opponent |
+| `js/render.js` | Canvas drawing, fog of war, minimap |
+| `js/input.js` | Touch/mouse gestures |
+| `js/ui.js`, `js/main.js` | HUD, command panel, menus, save/load, game loop |
+| `sw.js` | Service worker (offline cache) |
+
+## Development
+
+Serve the folder locally (`python3 -m http.server`) and open `http://localhost:8000`.
+Headless AI-vs-AI smoke test: `node tools/headless.js [seed] [minutes]`.
+
+**When you deploy changes, bump `CACHE` in `sw.js`**, or installed copies keep the old version.
+The app picks up the new version on the second launch after a deploy.

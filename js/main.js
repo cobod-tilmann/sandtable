@@ -1,0 +1,441 @@
+// Entry point: game loop, camera, selection & command handling, save/load, menus.
+import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, BUILD_MENU, TILE_RES, PLAYER_COLORS } from './config.js';
+import { idx } from './map.js';
+import * as S from './sim.js';
+import { aiUpdate } from './ai.js';
+import { createRenderer } from './render.js';
+import { attachInput } from './input.js';
+import { initUI, costText } from './ui.js';
+
+const VERSION = 'v0.1';
+const SAVE_KEY = 'sandtable.save.v1';
+const ICON = { villager: '👷', swordsman: '🗡️', archer: '🏹', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼' };
+const RES_NAME = { 1: 'Trees', 2: 'Gold mine', 3: 'Stone', 4: 'Berry bush' };
+
+const canvas = document.getElementById('game');
+const mini = document.getElementById('minimap');
+const R = createRenderer(canvas, mini);
+const ui = initUI();
+
+let state = null;
+let running = false;
+let speed = 1;
+const cam = { x: 0, y: 0, z: 1.4, vx: 0, vy: 0 };
+const sel = { selected: new Set(), placing: null, ghost: null, mode: null, marker: null, box: null };
+let alert = null;            // minimap alert {x,y,until}
+let lastTap = { id: 0, t: 0 };
+let idleCycle = 0;
+
+// ---------- camera ----------
+function zoomLimits() { const { W, H } = R.size; return [Math.max(0.5, Math.max(W / (MAP_W * TILE), H / (MAP_H * TILE))), 2.6]; }
+function clampCam() {
+  const { W, H } = R.size;
+  const [zmin, zmax] = zoomLimits();
+  cam.z = Math.max(zmin, Math.min(zmax, cam.z));
+  const maxX = MAP_W * TILE - W / cam.z, maxY = MAP_H * TILE - H / cam.z;
+  const padTop = 60 / cam.z, padBot = 150 / cam.z; // allow scrolling under the HUD
+  cam.x = Math.max(-20 / cam.z, Math.min(maxX + 20 / cam.z, cam.x));
+  cam.y = Math.max(-padTop, Math.min(maxY + padBot, cam.y));
+}
+function centerOn(x, y) { const { W, H } = R.size; cam.x = x * TILE - W / 2 / cam.z; cam.y = y * TILE - H / 2 / cam.z + 40 / cam.z; clampCam(); }
+const toWorld = (sx, sy) => [(cam.x + sx / cam.z) / TILE, (cam.y + sy / cam.z) / TILE];
+
+// ---------- selection helpers ----------
+const selEnts = () => [...sel.selected].map(id => state.byId.get(id)).filter(Boolean);
+const ownUnits = () => selEnts().filter(e => e.kind === 'u' && e.owner === 0);
+function select(ids) { sel.selected = new Set(ids); sel.mode = null; }
+
+function hitTest(wx, wy) {
+  const r = Math.max(0.5, 24 / (cam.z * TILE));
+  let unit = null, best = Infinity;
+  for (const e of state.ents) {
+    if (e.kind !== 'u' || !S.isVisibleTo0(state, e)) continue;
+    const d = Math.hypot(e.x - wx, (e.y - 0.35) - wy);
+    if (d < r && d < best) { unit = e; best = d; }
+  }
+  const tx = Math.floor(wx), ty = Math.floor(wy);
+  let building = null;
+  for (const [x, y] of [[tx, ty], [tx, ty + 1]]) { // tall sprites (tower): also check the tile below
+    if (x < 0 || y < 0 || x >= MAP_W || y >= MAP_H) continue;
+    const b = state.byId.get(state.map.occ[idx(x, y)]);
+    if (b && S.isVisibleTo0(state, b)) { building = b; break; }
+  }
+  let res = null;
+  if (tx >= 0 && ty >= 0 && tx < MAP_W && ty < MAP_H && state.map.res[idx(tx, ty)] && state.explored[idx(tx, ty)]) res = { tx, ty, type: state.map.res[idx(tx, ty)] };
+  return { unit, building, res };
+}
+
+function onTap(sx, sy) {
+  if (!running) return;
+  const [wx, wy] = toWorld(sx, sy);
+  if (sel.placing) {
+    const s = BUILDINGS[sel.placing].size;
+    const tx = Math.floor(wx - s / 2 + 0.5), ty = Math.floor(wy - s / 2 + 0.5);
+    sel.ghost = { tx, ty, ok: S.canPlace(state, sel.placing, tx, ty, 0, { needExplored: true }) };
+    return;
+  }
+  const hit = hitTest(wx, wy);
+  const mine = ownUnits();
+  const now = performance.now();
+
+  if (sel.mode === 'rally') {
+    const b = selEnts().find(e => e.kind === 'b');
+    if (b) b.rally = hit.res && TILE_RES[hit.res.type] ? { x: hit.res.tx + 0.5, y: hit.res.ty + 0.5, res: true, tx: hit.res.tx, ty: hit.res.ty } : { x: wx, y: wy };
+    sel.mode = null; marker(wx, wy, '#fff');
+    return;
+  }
+  if (sel.mode === 'amove' && mine.length) {
+    S.cmdMove(state, mine.map(u => u.id), wx, wy, true);
+    sel.mode = null; marker(wx, wy, '#ff5a4a');
+    return;
+  }
+
+  if (mine.length) {
+    const ids = mine.map(u => u.id);
+    const vills = mine.filter(u => u.type === 'villager');
+    if (hit.unit) {
+      if (hit.unit.owner !== 0) { S.cmdAttack(state, ids, hit.unit.id); marker(hit.unit.x, hit.unit.y, '#ff5a4a'); return; }
+      return selectUnitTap(hit.unit, now);
+    }
+    if (hit.building) {
+      const b = hit.building;
+      if (b.owner !== 0) { S.cmdAttack(state, ids, b.id); marker(wx, wy, '#ff5a4a'); return; }
+      if (vills.length && !b.done) { S.cmdBuild(state, vills.map(v => v.id), b.id); marker(wx, wy, '#f0c040'); return; }
+      if (vills.length && b.type === 'farm') { S.cmdFarm(state, vills.map(v => v.id), b.id); marker(wx, wy, '#f0c040'); return; }
+      if (vills.length && BUILDINGS[b.type].dropoff && vills.some(v => v.carry.n > 0)) { S.cmdDropoff(state, vills.map(v => v.id), b.id); marker(wx, wy, '#f0c040'); return; }
+      select([b.id]); return;
+    }
+    if (hit.res && vills.length) {
+      S.cmdGather(state, vills.map(v => v.id), hit.res.tx, hit.res.ty);
+      const others = mine.filter(u => u.type !== 'villager');
+      if (others.length) S.cmdMove(state, others.map(u => u.id), wx, wy);
+      marker(hit.res.tx + 0.5, hit.res.ty + 0.5, '#f0c040');
+      return;
+    }
+    S.cmdMove(state, ids, wx, wy);
+    marker(wx, wy, '#7cff7c');
+    return;
+  }
+  // nothing commandable selected
+  if (hit.unit) return selectUnitTap(hit.unit, now);
+  if (hit.building) { select([hit.building.id]); return; }
+  if (hit.res) { select([]); sel.inspect = hit.res; return; }
+  select([]); sel.inspect = null;
+}
+
+function selectUnitTap(u, now) {
+  if (u.owner === 0 && lastTap.id === u.id && now - lastTap.t < 400) {
+    // double tap: all own units of that type on screen
+    const { W, H } = R.size;
+    const [x0, y0] = toWorld(0, 0), [x1, y1] = toWorld(W, H);
+    select(state.ents.filter(e => e.kind === 'u' && e.owner === 0 && e.type === u.type && e.x >= x0 && e.x <= x1 && e.y >= y0 && e.y <= y1).map(e => e.id));
+  } else select([u.id]);
+  lastTap = { id: u.id, t: now };
+  sel.inspect = null;
+}
+
+function onBox(x0, y0, x1, y1) {
+  const [a, b] = toWorld(Math.min(x0, x1), Math.min(y0, y1));
+  const [c, d] = toWorld(Math.max(x0, x1), Math.max(y0, y1));
+  const ids = state.ents.filter(e => e.kind === 'u' && e.owner === 0 && e.x >= a && e.x <= c && e.y >= b && e.y <= d).map(e => e.id);
+  if (ids.length) select(ids);
+  setBoxMode(false);
+}
+
+function marker(x, y, color) { sel.marker = { x, y, color, t: performance.now() }; }
+
+// ---------- side buttons ----------
+let boxMode = false;
+function setBoxMode(on) { boxMode = on; document.getElementById('btn-box').classList.toggle('on', on); }
+document.getElementById('btn-box').addEventListener('click', () => setBoxMode(!boxMode));
+document.getElementById('btn-idle').addEventListener('click', () => {
+  const idle = state.ents.filter(e => e.type === 'villager' && e.owner === 0 && !e.task);
+  if (!idle.length) return ui.toast('No idle villagers');
+  const u = idle[idleCycle++ % idle.length];
+  select([u.id]); centerOn(u.x, u.y);
+});
+document.getElementById('btn-army').addEventListener('click', () => {
+  const army = state.ents.filter(e => e.kind === 'u' && e.owner === 0 && UNITS[e.type].military);
+  if (!army.length) return ui.toast('No military units');
+  select(army.map(a => a.id));
+  const cx = army.reduce((s, a) => s + a.x, 0) / army.length, cy = army.reduce((s, a) => s + a.y, 0) / army.length;
+  centerOn(cx, cy);
+});
+document.getElementById('btn-tc').addEventListener('click', () => {
+  const tcs = state.ents.filter(e => e.type === 'towncenter' && e.owner === 0);
+  if (!tcs.length) return;
+  const tc = tcs[idleCycle++ % tcs.length];
+  select([tc.id]); centerOn(tc.tx + 1.5, tc.ty + 1.5);
+});
+document.getElementById('btn-menu').addEventListener('click', () => openMenu());
+mini.addEventListener('pointerdown', e => {
+  const r = mini.getBoundingClientRect();
+  centerOn((e.clientX - r.left) / r.width * MAP_W, (e.clientY - r.top) / r.height * MAP_H - 40 / cam.z / TILE);
+  cam.vx = cam.vy = 0;
+});
+
+// ---------- command panel ----------
+function buildPanel() {
+  if (!state) return;
+  const es = selEnts();
+  const res = state.players[0].res;
+  if (sel.placing) {
+    const def = BUILDINGS[sel.placing];
+    return ui.setPanel({
+      icon: ICON[sel.placing], title: 'Place ' + def.name, sub: sel.ghost ? (sel.ghost.ok ? 'Tap ✓ to build here, or tap elsewhere' : 'Can\'t build here – tap another spot') : 'Tap the map where it should go',
+      buttons: [
+        { icon: '✓', label: 'Build', cls: 'ok', disabled: !(sel.ghost && sel.ghost.ok), onClick: confirmPlace },
+        { icon: '✕', label: 'Cancel', onClick: () => { sel.placing = null; sel.ghost = null; } },
+      ],
+    }, `place|${sel.placing}|${sel.ghost ? sel.ghost.tx + ',' + sel.ghost.ty + sel.ghost.ok : ''}`);
+  }
+  if (sel.mode) {
+    const label = sel.mode === 'rally' ? 'Tap where new units should go' : 'Tap where to attack-move';
+    return ui.setPanel({ icon: sel.mode === 'rally' ? '🚩' : '⚔️', title: sel.mode === 'rally' ? 'Set rally point' : 'Attack move', sub: label,
+      buttons: [{ icon: '✕', label: 'Cancel', onClick: () => { sel.mode = null; } }] }, 'mode|' + sel.mode);
+  }
+  if (!es.length) {
+    if (sel.inspect) {
+      const i = idx(sel.inspect.tx, sel.inspect.ty);
+      const t = state.map.res[i];
+      if (t) return ui.setPanel({ icon: { 1: '🌲', 2: '🪙', 3: '🪨', 4: '🫐' }[t], title: RES_NAME[t], sub: `${state.map.amt[i]} ${TILE_RES[t].res} left` }, 'insp|' + i + '|' + state.map.amt[i]);
+    }
+    return ui.setPanel({ note: 'Tap a unit or building to select it. Drag to scroll, pinch to zoom. ⬚ = box select.' }, 'none');
+  }
+  const first = es[0];
+  const own = first.owner === 0;
+  const affordSig = Object.values(res).map(v => Math.floor(v / 5)).join(',');
+
+  if (first.kind === 'u') {
+    const counts = {};
+    for (const u of es) counts[u.type] = (counts[u.type] || 0) + 1;
+    const types = Object.keys(counts);
+    const title = es.length === 1 ? UNITS[first.type].name : types.map(t => `${counts[t]} ${UNITS[t].name}${counts[t] > 1 ? 's' : ''}`).join(', ');
+    let sub = own ? taskText(first) : 'Enemy';
+    if (es.length === 1 && first.type === 'villager' && first.carry.n) sub += ` · carrying ${first.carry.n} ${first.carry.res}`;
+    const buttons = [];
+    if (own) {
+      if (counts.villager) for (const t of BUILD_MENU) {
+        const def = BUILDINGS[t];
+        buttons.push({ icon: ICON[t], label: def.short || def.name, cost: costText(def.cost), disabled: !S.canAfford(state, 0, def.cost), onClick: () => startPlacing(t) });
+      }
+      if (types.some(t => UNITS[t].military)) buttons.push({ icon: '⚔️', label: 'Attack move', onClick: () => { sel.mode = 'amove'; } });
+      buttons.push({ icon: '✋', label: 'Stop', onClick: () => S.cmdStop(state, es.map(e => e.id)) });
+    }
+    const hp = es.length === 1 ? [first.hp, S.maxHp(first)] : null;
+    return ui.setPanel({ icon: ICON[first.type], title, sub, hp, buttons },
+      `u|${es.map(e => e.id).join(',')}|${sub}|${hp ? Math.ceil(hp[0]) : ''}|${affordSig}`);
+  }
+
+  // building
+  const b = first, def = BUILDINGS[b.type];
+  const buttons = [], queue = [];
+  let sub = own ? '' : 'Enemy';
+  if (own && !b.done) sub = `Under construction ${Math.floor(b.progress * 100)}%`;
+  else if (own && b.type === 'farm') sub = `${Math.floor(b.food)} food left`;
+  else if (own && def.pop) sub = `+${def.pop} population`;
+  else if (own && def.dropoff) sub = 'Villagers drop off resources here';
+  if (own && b.done && def.trains) {
+    for (const t of def.trains) {
+      const u = UNITS[t];
+      buttons.push({ icon: ICON[t], label: u.name, cost: costText(u.cost), disabled: !S.canAfford(state, 0, u.cost), onClick: () => { const r = S.cmdTrain(state, b.id, t); if (!r.ok) ui.toast(r.reason); } });
+    }
+    buttons.push({ icon: '🚩', label: 'Rally point', onClick: () => { sel.mode = 'rally'; } });
+    b.queue.forEach((q, i) => queue.push({ icon: ICON[q.type], progress: q.t / UNITS[q.type].time, blocked: q.blocked, onClick: () => S.cmdCancelTrain(state, b.id, i) }));
+    if (b.queue[0] && b.queue[0].blocked) sub = '⚠️ Population limit – build houses';
+  }
+  return ui.setPanel({ icon: ICON[b.type], title: def.name, sub, hp: [b.hp, def.hp], buttons, queue },
+    `b|${b.id}|${sub}|${Math.ceil(b.hp)}|${b.queue.map(q => q.type + Math.floor(q.t / UNITS[q.type].time * 20)).join(',')}|${affordSig}`);
+}
+
+function taskText(u) {
+  const t = u.task;
+  if (!t) return 'Idle';
+  return { move: 'Moving', amove: 'Attack-moving', attack: 'Attacking', gather: `Gathering ${t.res}`, farm: 'Farming', build: 'Building', drop: 'Dropping off' }[t.k] || '';
+}
+
+function startPlacing(type) {
+  const def = BUILDINGS[type];
+  if (!S.canAfford(state, 0, def.cost)) return ui.toast('Not enough ' + S.missing(state, 0, def.cost).join(' & '));
+  sel.placing = type; sel.ghost = null;
+}
+
+function confirmPlace() {
+  if (!sel.ghost || !sel.ghost.ok) return;
+  const vills = ownUnits().filter(u => u.type === 'villager').map(u => u.id);
+  const r = S.cmdPlaceBuilding(state, 0, sel.placing, sel.ghost.tx, sel.ghost.ty, vills);
+  if (!r.ok) { ui.toast(r.reason); return; }
+  sel.placing = null; sel.ghost = null;
+}
+
+// ---------- events ----------
+function handleEvents() {
+  for (const ev of state.events) {
+    if (ev.type === 'attacked') { ui.toast('⚠️ You are under attack!', 'bad'); alert = { x: ev.x, y: ev.y, until: performance.now() + 6000 }; vibrate(80); }
+    else if (ev.type === 'built' && ev.owner === 0) ui.toast(`${ICON[ev.building]} ${BUILDINGS[ev.building].name} finished`);
+    else if (ev.type === 'gameover') gameOver(ev.winner);
+  }
+  state.events.length = 0;
+}
+function vibrate(ms) { try { navigator.vibrate && navigator.vibrate(ms); } catch (e) { /* not on iOS */ } }
+
+// ---------- loop ----------
+let last = performance.now(), hudT = 0, miniT = 0, saveT = 0;
+function frame(now) {
+  const rdt = Math.min(0.1, (now - last) / 1000);
+  last = now;
+  if (state) {
+    if (running) {
+      const dt = rdt * speed;
+      // sub-step at high speed to keep the simulation stable
+      const steps = Math.ceil(dt / 0.05);
+      for (let i = 0; i < steps; i++) { aiUpdate(state, 1, dt / steps); S.update(state, dt / steps); }
+      handleEvents();
+      for (const id of [...sel.selected]) if (!state.byId.has(id)) sel.selected.delete(id);
+      saveT += rdt;
+      if (saveT > 30) { saveT = 0; autosave(); }
+    }
+    // camera momentum
+    if (Math.abs(cam.vx) + Math.abs(cam.vy) > 0.01) {
+      cam.x -= cam.vx * rdt * 1000 / cam.z; cam.y -= cam.vy * rdt * 1000 / cam.z;
+      const k = Math.pow(0.004, rdt); cam.vx *= k; cam.vy *= k;
+      clampCam();
+    }
+    R.draw(state, cam, sel, now);
+    hudT -= rdt; miniT -= rdt;
+    if (hudT <= 0) {
+      hudT = 0.2;
+      const idle = state.ents.filter(e => e.type === 'villager' && e.owner === 0 && !e.task).length;
+      const popBlocked = state.ents.some(e => e.owner === 0 && e.kind === 'b' && e.queue[0] && e.queue[0].blocked);
+      ui.updateHud(state, { idle, popBlocked });
+      buildPanel();
+    }
+    if (miniT <= 0) { miniT = 0.3; R.drawMinimap(state, cam, alert && alert.until > now ? alert : null); }
+  }
+  requestAnimationFrame(frame);
+}
+
+// ---------- game lifecycle ----------
+function startGame(s) {
+  state = s;
+  R.rebuildTerrain(state);
+  select([]); sel.placing = null; sel.ghost = null; sel.inspect = null;
+  const tc = state.ents.find(e => e.type === 'towncenter' && e.owner === 0) || state.ents.find(e => e.owner === 0);
+  cam.z = 1.4;
+  if (tc) centerOn(...S.centerOf(tc));
+  running = true;
+  ui.hideOverlay();
+  ui.forcePanel();
+  autosave();
+}
+
+function autosave() {
+  if (!state) return;
+  try {
+    if (state.winner >= 0) localStorage.removeItem(SAVE_KEY);
+    else localStorage.setItem(SAVE_KEY, S.serialize(state));
+  } catch (e) { console.warn('autosave failed', e); }
+}
+function loadAutosave() {
+  try { const j = localStorage.getItem(SAVE_KEY); return j ? S.deserialize(j) : null; } catch (e) { console.warn(e); return null; }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { autosave(); if (running) { running = false; openMenu(); } }
+});
+window.addEventListener('pagehide', autosave);
+
+// ---------- menus ----------
+const HELP = `
+<h2>How to play</h2>
+<ul class="help">
+<li><b>Tap</b> a unit to select it. <b>Double-tap</b> selects all of that type on screen. <b>⬚</b> then drag = box select.</li>
+<li>With units selected, <b>tap the ground</b> to move, a <b>tree/mine/bush</b> to gather, an <b>enemy</b> to attack.</li>
+<li><b>Drag</b> to scroll, <b>pinch</b> to zoom, tap the <b>minimap</b> to jump.</li>
+<li>Villagers build: pick a building, tap the map, then ✓. Tap an unfinished building to help.</li>
+<li>Houses add population. Farms give food once the berries run out. Storehouses shorten walks.</li>
+<li>💤 jumps to idle villagers, ⚔️ selects your army, 🏰 your Town Center.</li>
+<li>The enemy attacks after a few minutes. Destroy its Town Center and villagers to win.</li>
+</ul>`;
+
+function openMenu() {
+  running = false;
+  const hasSave = !!state;
+  const o = ui.showOverlay(`
+    <h1>Sandtable</h1>
+    <div class="ver">${VERSION}</div>
+    ${hasSave && state.winner < 0 ? '<button data-a="resume" class="primary">Resume</button>' : ''}
+    ${!hasSave && localStorage.getItem(SAVE_KEY) ? '<button data-a="continue" class="primary">Continue</button>' : ''}
+    <button data-a="new">New game</button>
+    ${hasSave ? `<button data-a="speed">Speed: ${speed}×</button>` : ''}
+    <button data-a="help">How to play</button>
+    <div class="row">
+      ${hasSave ? '<button data-a="export" class="small">Export save</button>' : ''}
+      <button data-a="import" class="small">Import save</button>
+    </div>`);
+  o.querySelectorAll('button').forEach(b => b.addEventListener('click', () => menuAction(b.dataset.a)));
+}
+
+function menuAction(a) {
+  if (a === 'resume') { ui.hideOverlay(); running = true; last = performance.now(); }
+  else if (a === 'continue') { const s = loadAutosave(); if (s) startGame(s); else startGame(S.newGame()); }
+  else if (a === 'new') {
+    if (state && state.winner < 0 && !confirmBox()) return;
+    startGame(S.newGame());
+  }
+  else if (a === 'speed') { speed = speed === 1 ? 1.5 : speed === 1.5 ? 2 : 1; openMenu(); }
+  else if (a === 'help') {
+    const o = ui.showOverlay(HELP + '<button data-a="back" class="primary">Back</button>');
+    o.querySelector('button').addEventListener('click', () => openMenu());
+  }
+  else if (a === 'export') exportSave();
+  else if (a === 'import') document.getElementById('file-import').click();
+}
+function confirmBox() { return window.confirm('Start a new game? The current game will be lost.'); }
+
+async function exportSave() {
+  const blob = new Blob([S.serialize(state)], { type: 'application/json' });
+  const name = `sandtable-${new Date().toISOString().slice(0, 10)}.json`;
+  const file = new File([blob], name, { type: 'application/json' });
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: 'Sandtable save' }); return; }
+  } catch (e) { if (e.name === 'AbortError') return; }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+document.getElementById('file-import').addEventListener('change', async e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  try { startGame(S.deserialize(await f.text())); ui.toast('Save loaded'); }
+  catch (err) { ui.toast('Could not load that file'); }
+});
+
+function gameOver(winner) {
+  running = false;
+  autosave();
+  const o = ui.showOverlay(`<h1>${winner === 0 ? 'Victory!' : 'Defeat'}</h1>
+    <p>${winner === 0 ? 'The enemy has been wiped out.' : 'Your Town Center and villagers are gone.'}</p>
+    <p class="ver">Game time ${Math.floor(state.time / 60)}:${String(Math.floor(state.time % 60)).padStart(2, '0')}</p>
+    <button data-a="new" class="primary">New game</button>`);
+  o.querySelector('button').addEventListener('click', () => startGame(S.newGame()));
+}
+
+// ---------- boot ----------
+function resize() { R.resize(); if (state) clampCam(); }
+window.addEventListener('resize', resize);
+resize();
+attachInput(canvas, {
+  cam, getZoomLimits: zoomLimits, boxMode: () => boxMode, clampCam,
+  onTap, onBox, onBoxDrag: b => { sel.box = b; },
+});
+openMenu();
+requestAnimationFrame(frame);
+
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW registration failed', e));
+}
+
+// for debugging in the console
+window.sandtable = { get state() { return state; }, cam, sel, S };

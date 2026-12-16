@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Sandtable">
+<meta name="theme-color" content="#14161c">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/style.css">
+<title>Sandtable</title>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div id="topbar">
+  <div class="res" id="r-food">🍖<b>0</b></div>
+  <div class="res" id="r-wood">🪵<b>0</b></div>
+  <div class="res" id="r-gold">🪙<b>0</b></div>
+  <div class="res" id="r-stone">🪨<b>0</b></div>
+  <div class="res" id="r-pop">👥<b>0/0</b></div>
+  <div id="clock">0:00</div>
+  <button id="btn-menu" aria-label="Menu">☰</button>
+</div>
+
+<canvas id="minimap"></canvas>
+
+<div id="side">
+  <button id="btn-box" aria-label="Box select">⬚</button>
+  <button id="btn-idle" aria-label="Idle villager">💤<span id="idle-count"></span></button>
+  <button id="btn-army" aria-label="Select army">⚔️</button>
+  <button id="btn-tc" aria-label="Town Center">🏰</button>
+</div>
+
+<div id="panel">
+  <div id="sel-info"></div>
+  <div id="cmds"></div>
+</div>
+
+<div id="toast"></div>
+
+<div id="overlay" class="hidden"><div class="card"></div></div>
+<input type="file" id="file-import" accept=".json,application/json" hidden>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
