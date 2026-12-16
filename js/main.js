@@ -7,7 +7,7 @@ import { createRenderer } from './render.js';
 import { attachInput } from './input.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.1.2';
+const VERSION = 'v0.1.3';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { villager: '👷', swordsman: '🗡️', archer: '🏹', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼' };
@@ -45,6 +45,7 @@ const toWorld = (sx, sy) => [(cam.x + sx / cam.z) / TILE, (cam.y + sy / cam.z) /
 const selEnts = () => [...sel.selected].map(id => state.byId.get(id)).filter(Boolean);
 const ownUnits = () => selEnts().filter(e => e.kind === 'u' && e.owner === 0);
 function select(ids) { sel.selected = new Set(ids); sel.mode = null; }
+function deselect() { select([]); sel.inspect = null; }
 
 function hitTest(wx, wy) {
   const r = Math.max(0.5, 24 / (cam.z * TILE));
@@ -102,6 +103,7 @@ function onTap(sx, sy) {
       const b = hit.building;
       if (b.owner !== 0) { S.cmdAttack(state, ids, b.id); marker(wx, wy, '#ff5a4a'); return; }
       if (vills.length && !b.done) { S.cmdBuild(state, vills.map(v => v.id), b.id); marker(wx, wy, '#f0c040'); return; }
+      if (vills.length && b.type !== 'farm' && b.hp < BUILDINGS[b.type].hp) { S.cmdRepair(state, vills.map(v => v.id), b.id); marker(wx, wy, '#f0c040'); return; }
       if (vills.length && b.type === 'farm') { S.cmdFarm(state, vills.map(v => v.id), b.id); marker(wx, wy, '#f0c040'); return; }
       if (vills.length && BUILDINGS[b.type].dropoff && vills.some(v => v.carry.n > 0)) { S.cmdDropoff(state, vills.map(v => v.id), b.id); marker(wx, wy, '#f0c040'); return; }
       select([b.id]); return;
@@ -199,7 +201,7 @@ function buildPanel() {
     if (sel.inspect) {
       const i = idx(sel.inspect.tx, sel.inspect.ty);
       const t = state.map.res[i];
-      if (t) return ui.setPanel({ icon: { 1: '🌲', 2: '🪙', 3: '🪨', 4: '🫐' }[t], title: RES_NAME[t], sub: `${state.map.amt[i]} ${TILE_RES[t].res} left` }, 'insp|' + i + '|' + state.map.amt[i]);
+      if (t) return ui.setPanel({ icon: { 1: '🌲', 2: '🪙', 3: '🪨', 4: '🫐' }[t], title: RES_NAME[t], sub: `${state.map.amt[i]} ${TILE_RES[t].res} left`, close: deselect }, 'insp|' + i + '|' + state.map.amt[i]);
     }
     return ui.setPanel({ note: 'Tap a unit or building to select it. Drag to scroll, pinch to zoom. ⬚ = box select.' }, 'none');
   }
@@ -224,7 +226,7 @@ function buildPanel() {
       buttons.push({ icon: '✋', label: 'Stop', onClick: () => S.cmdStop(state, es.map(e => e.id)) });
     }
     const hp = es.length === 1 ? [first.hp, S.maxHp(first)] : null;
-    return ui.setPanel({ icon: ICON[first.type], title, sub, hp, buttons },
+    return ui.setPanel({ icon: ICON[first.type], title, sub, hp, buttons, close: deselect },
       `u|${es.map(e => e.id).join(',')}|${sub}|${hp ? Math.ceil(hp[0]) : ''}|${affordSig}`);
   }
 
@@ -234,6 +236,7 @@ function buildPanel() {
   let sub = own ? '' : 'Enemy';
   if (own && !b.done) sub = `Under construction ${Math.floor(b.progress * 100)}%`;
   else if (own && b.type === 'farm') sub = `${Math.floor(b.food)} food left`;
+  else if (own && b.hp < def.hp) sub = '🔨 Damaged – select villagers and tap it to repair';
   else if (own && def.pop) sub = `+${def.pop} population`;
   else if (own && def.dropoff) sub = 'Villagers drop off resources here';
   if (own && b.done && def.trains) {
@@ -245,14 +248,14 @@ function buildPanel() {
     b.queue.forEach((q, i) => queue.push({ icon: ICON[q.type], progress: q.t / UNITS[q.type].time, blocked: q.blocked, onClick: () => S.cmdCancelTrain(state, b.id, i) }));
     if (b.queue[0] && b.queue[0].blocked) sub = '⚠️ Population limit – build houses';
   }
-  return ui.setPanel({ icon: ICON[b.type], title: def.name, sub, hp: [b.hp, def.hp], buttons, queue },
+  return ui.setPanel({ icon: ICON[b.type], title: def.name, sub, hp: [b.hp, def.hp], buttons, queue, close: deselect },
     `b|${b.id}|${sub}|${Math.ceil(b.hp)}|${b.queue.map(q => q.type + Math.floor(q.t / UNITS[q.type].time * 20)).join(',')}|${affordSig}`);
 }
 
 function taskText(u) {
   const t = u.task;
   if (!t) return 'Idle';
-  return { move: 'Moving', amove: 'Attack-moving', attack: 'Attacking', gather: `Gathering ${t.res}`, farm: 'Farming', build: 'Building', drop: 'Dropping off' }[t.k] || '';
+  return { move: 'Moving', amove: 'Attack-moving', attack: 'Attacking', gather: `Gathering ${t.res}`, farm: 'Farming', build: 'Building', repair: 'Repairing', drop: 'Dropping off' }[t.k] || '';
 }
 
 function startPlacing(type) {
@@ -273,6 +276,8 @@ function confirmPlace() {
 function handleEvents() {
   for (const ev of state.events) {
     if (ev.type === 'attacked') { ui.toast('⚠️ You are under attack!', 'bad'); alert = { x: ev.x, y: ev.y, until: performance.now() + 6000 }; vibrate(80); }
+    else if (ev.type === 'repairStopped' && ev.owner === 0) ui.toast('🔨 Repair stopped – not enough ' + ev.missing.join(' & '));
+    else if (ev.type === 'repaired' && ev.owner === 0) ui.toast(`🔨 ${BUILDINGS[ev.building].name} repaired`);
     else if (ev.type === 'built' && ev.owner === 0) ui.toast(`${ICON[ev.building]} ${BUILDINGS[ev.building].name} finished`);
     else if (ev.type === 'gameover') gameOver(ev.winner);
   }
@@ -380,7 +385,8 @@ const HELP = `
 <li><b>Tap</b> a unit to select it. <b>Double-tap</b> selects all of that type on screen. <b>⬚</b> then drag = box select.</li>
 <li>With units selected, <b>tap the ground</b> to move, a <b>tree/mine/bush</b> to gather, an <b>enemy</b> to attack.</li>
 <li><b>Drag</b> to scroll, <b>pinch</b> to zoom, tap the <b>minimap</b> to jump.</li>
-<li>Villagers build: pick a building, tap the map, then ✓. Tap an unfinished building to help.</li>
+<li>Villagers build: pick a building, tap the map, then ✓. Tap an unfinished building to help, or a damaged one to repair it (costs some resources).</li>
+<li>Tap <b>✕</b> in the bottom panel to deselect.</li>
 <li>Houses add population. Farms give food once the berries run out. Storehouses shorten walks.</li>
 <li>💤 jumps to idle villagers, ⚔️ selects your army, 🏰 your Town Center.</li>
 <li>The enemy attacks after a few minutes. Destroy its Town Center and villagers to win.</li>

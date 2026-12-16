@@ -234,6 +234,15 @@ export function cmdGather(state, ids, tx, ty) {
   }
 }
 
+// Repair a damaged, finished building. Costs half the building's price for a full repair, paid as you go.
+export const REPAIR_COST_FACTOR = 0.5;
+export function cmdRepair(state, ids, bid) {
+  for (const u of units(state, ids)) {
+    if (u.type !== 'villager') continue;
+    u.task = { k: 'repair', id: bid }; u.path = null;
+  }
+}
+
 export function cmdBuild(state, ids, bid) {
   for (const u of units(state, ids)) {
     if (u.type !== 'villager') continue;
@@ -424,6 +433,7 @@ function updateUnit(state, u, dt) {
     case 'gather': doGather(state, u, t, dt); break;
     case 'farm': doFarm(state, u, t, dt); break;
     case 'build': doBuild(state, u, t, dt); break;
+    case 'repair': doRepair(state, u, t, dt); break;
     case 'drop': {
       const b = get(state, t.id);
       if (!b || !b.done) { u.task = null; break; }
@@ -638,6 +648,28 @@ function doBuild(state, u, t, dt) {
     state.events.push({ type: 'built', owner: b.owner, building: b.type });
     afterBuild(state, u, b);
   }
+}
+
+function doRepair(state, u, t, dt) {
+  const b = get(state, t.id);
+  const def = b && BUILDINGS[b.type];
+  if (!b || b.dead || !b.done || b.hp >= def.hp) { u.task = null; u.path = null; return; }
+  const r = approach(state, u, rectOf(b), INTERACT, dt);
+  if (r === 'fail') { u.task = null; return; }
+  if (r !== 'arrived') return;
+  // one villager repairs the whole building in 2x its build time
+  const hp = Math.min(def.hp - b.hp, def.hp * dt / (def.buildTime * 2));
+  const cost = {};
+  for (const [k, v] of Object.entries(def.cost)) cost[k] = v * REPAIR_COST_FACTOR * hp / def.hp;
+  if (!canAfford(state, b.owner, cost)) {
+    u.task = null;
+    state.events.push({ type: 'repairStopped', owner: b.owner, missing: missing(state, b.owner, cost) });
+    return;
+  }
+  pay(state, b.owner, cost);
+  u.working = true;
+  b.hp += hp;
+  if (b.hp >= def.hp) { b.hp = def.hp; u.task = null; state.events.push({ type: 'repaired', owner: b.owner, building: b.type }); }
 }
 
 function afterBuild(state, u, b) {

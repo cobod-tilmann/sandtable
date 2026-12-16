@@ -39,6 +39,12 @@ export function initUI() {
         b.append(f); txt.append(b);
       }
       head.append(txt);
+      if (model.close) {
+        const x = el('button', 'sel-close', '✕');
+        x.setAttribute('aria-label', 'Deselect');
+        x.addEventListener('click', model.close);
+        head.append(x);
+      }
       info.append(head);
     }
     if (model.queue && model.queue.length) {

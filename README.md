@@ -14,6 +14,8 @@ After the first launch it runs fully offline.
 - With units selected: tap ground = move, tap tree/mine/bush = gather, tap enemy = attack
 - Drag to scroll, pinch to zoom, tap the minimap to jump
 - Villagers build: choose a building, tap the map, confirm with ✓
+- Villagers repair: select them and tap a damaged building (a full repair costs half the building's price)
+- Deselect: ✕ in the bottom panel
 
 ## Saves
 
