@@ -15,6 +15,14 @@ After the first launch it runs fully offline.
 - Drag to scroll, pinch to zoom, tap the minimap to jump
 - Villagers build: choose a building, tap the map, confirm with ✓
 
+## Saves
+
+Everything is stored on the device (`localStorage`), nothing goes to a server.
+The game autosaves every 30 s and when the app goes to the background, rotating through 3 slots;
+Continue loads the newest slot that is readable. On start it asks the browser to keep storage persistent
+(`navigator.storage.persist()`). Use Menu → Export save for a backup file.
+Note: on iPhone the Home Screen app and Safari have separate storage, and removing the icon deletes the saves.
+
 ## Structure
 
 | File | Purpose |

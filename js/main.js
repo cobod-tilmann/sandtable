@@ -7,8 +7,9 @@ import { createRenderer } from './render.js';
 import { attachInput } from './input.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.1';
-const SAVE_KEY = 'sandtable.save.v1';
+const VERSION = 'v0.1.1';
+const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
+const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { villager: '👷', swordsman: '🗡️', archer: '🏹', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼' };
 const RES_NAME = { 1: 'Trees', 2: 'Gold mine', 3: 'Stone', 4: 'Berry bush' };
 
@@ -318,6 +319,7 @@ function frame(now) {
 // ---------- game lifecycle ----------
 function startGame(s) {
   state = s;
+  requestPersistence();
   R.rebuildTerrain(state);
   select([]); sel.placing = null; sel.ghost = null; sel.inspect = null;
   const tc = state.ents.find(e => e.type === 'towncenter' && e.owner === 0) || state.ents.find(e => e.owner === 0);
@@ -329,15 +331,41 @@ function startGame(s) {
   autosave();
 }
 
+// Autosaves rotate through 3 slots; loading picks the newest one that still parses,
+// so one corrupted or half-written save can't lose the game.
+let slotIdx = 0;
 function autosave() {
   if (!state) return;
   try {
-    if (state.winner >= 0) localStorage.removeItem(SAVE_KEY);
-    else localStorage.setItem(SAVE_KEY, S.serialize(state));
+    if (state.winner >= 0) { clearSaves(); return; }
+    const entry = JSON.stringify({ t: Date.now(), d: S.serialize(state) });
+    try { localStorage.setItem(SLOT_KEYS[slotIdx], entry); }
+    catch (e) { localStorage.removeItem(SLOT_KEYS[(slotIdx + 1) % 3]); localStorage.setItem(SLOT_KEYS[slotIdx], entry); } // quota: drop oldest, retry
+    slotIdx = (slotIdx + 1) % SLOT_KEYS.length;
   } catch (e) { console.warn('autosave failed', e); }
 }
+function savedEntries() {
+  const out = [];
+  SLOT_KEYS.forEach((k, i) => { try { const v = localStorage.getItem(k); if (v) { const o = JSON.parse(v); out.push({ t: o.t, d: o.d, i }); } } catch (e) { /* corrupt slot */ } });
+  try { const old = localStorage.getItem(SAVE_KEY); if (old) out.push({ t: 0, d: old, i: -1 }); } catch (e) { /* ignore */ }
+  return out.sort((a, b) => b.t - a.t);
+}
+const hasSave = () => savedEntries().length > 0;
 function loadAutosave() {
-  try { const j = localStorage.getItem(SAVE_KEY); return j ? S.deserialize(j) : null; } catch (e) { console.warn(e); return null; }
+  for (const e of savedEntries()) {
+    try { const s = S.deserialize(e.d); if (e.i >= 0) slotIdx = (e.i + 1) % SLOT_KEYS.length; return s; }
+    catch (err) { console.warn('skipping unreadable save', err); }
+  }
+  return null;
+}
+function clearSaves() { for (const k of [...SLOT_KEYS, SAVE_KEY]) try { localStorage.removeItem(k); } catch (e) { /* ignore */ } }
+
+// Ask the browser to keep our storage even when the device is low on space.
+// iOS 17+ decides with heuristics (e.g. whether the app runs from the Home Screen).
+async function requestPersistence() {
+  try {
+    if (navigator.storage && navigator.storage.persist && !(await navigator.storage.persisted())) await navigator.storage.persist();
+  } catch (e) { /* not supported */ }
 }
 
 document.addEventListener('visibilitychange', () => {
@@ -360,17 +388,17 @@ const HELP = `
 
 function openMenu() {
   running = false;
-  const hasSave = !!state;
+  const hasGame = !!state;
   const o = ui.showOverlay(`
     <h1>Sandtable</h1>
     <div class="ver">${VERSION}</div>
-    ${hasSave && state.winner < 0 ? '<button data-a="resume" class="primary">Resume</button>' : ''}
-    ${!hasSave && localStorage.getItem(SAVE_KEY) ? '<button data-a="continue" class="primary">Continue</button>' : ''}
+    ${hasGame && state.winner < 0 ? '<button data-a="resume" class="primary">Resume</button>' : ''}
+    ${!hasGame && hasSave() ? '<button data-a="continue" class="primary">Continue</button>' : ''}
     <button data-a="new">New game</button>
-    ${hasSave ? `<button data-a="speed">Speed: ${speed}×</button>` : ''}
+    ${hasGame ? `<button data-a="speed">Speed: ${speed}×</button>` : ''}
     <button data-a="help">How to play</button>
     <div class="row">
-      ${hasSave ? '<button data-a="export" class="small">Export save</button>' : ''}
+      ${hasGame ? '<button data-a="export" class="small">Export save</button>' : ''}
       <button data-a="import" class="small">Import save</button>
     </div>`);
   o.querySelectorAll('button').forEach(b => b.addEventListener('click', () => menuAction(b.dataset.a)));
