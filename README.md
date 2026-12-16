@@ -40,7 +40,7 @@ Note: on iPhone the Home Screen app and Safari have separate storage, and removi
 ## Development
 
 Serve the folder locally (`python3 -m http.server`) and open `http://localhost:8000`.
-Headless AI-vs-AI smoke test: `node tools/headless.js [seed] [minutes]`.
+Headless AI-vs-AI smoke test: `node tools/headless.js [seed] [minutes]`. Unit crowding test: `node tools/crowd.js`.
 
 **When you deploy changes, bump `CACHE` in `sw.js`**, or installed copies keep the old version.
 The app picks up the new version on the second launch after a deploy.

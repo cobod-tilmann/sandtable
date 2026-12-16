@@ -341,6 +341,7 @@ function approach(state, u, rect, range, dt, moving = false) {
 }
 
 function stepTowards(u, x, y, dt) {
+  u.moving = true;
   const dx = x - u.x, dy = y - u.y, d = Math.hypot(dx, dy);
   const s = UNITS[u.type].speed * dt;
   if (d <= s) { u.x = x; u.y = y; return true; }
@@ -361,6 +362,9 @@ function followPath(u, dt) {
   u.moving = true;
 }
 
+// Units only push *idle* units aside. Moving and working units are never pushed,
+// and they may overlap each other briefly – this is what prevents head-on deadlocks
+// and crowds blocking a tree or drop-off point.
 function separate(state, dt) {
   const us = state.ents.filter(e => e.kind === 'u' && !e.dead);
   for (let i = 0; i < us.length; i++) {
@@ -372,18 +376,22 @@ function separate(state, dt) {
       if (Math.abs(dx) > min || Math.abs(dy) > min) continue;
       const d = Math.hypot(dx, dy);
       if (d >= min) continue;
-      const wa = a.working ? 0 : 1, wb = b.working ? 0 : 1;
+      const wa = a.moving || a.working ? 0 : 1, wb = b.moving || b.working ? 0 : 1;
       if (!wa && !wb) continue;
-      const push = Math.min((min - d) * 0.5, 1.5 * dt);
-      const nx = d > 0.001 ? dx / d : Math.random() - 0.5, ny = d > 0.001 ? dy / d : Math.random() - 0.5;
-      nudge(state, a, -nx * push * wa / (wa + wb) * 2, -ny * push * wa / (wa + wb) * 2);
-      nudge(state, b, nx * push * wb / (wa + wb) * 2, ny * push * wb / (wa + wb) * 2);
+      const push = Math.min(min - d, 2.5 * dt) / (wa + wb);
+      let nx = dx / d, ny = dy / d;
+      if (!(d > 0.001)) { const ang = (a.id * 2.399) % (Math.PI * 2); nx = Math.cos(ang); ny = Math.sin(ang); }
+      if (wa) nudge(state, a, -nx * push, -ny * push);
+      if (wb) nudge(state, b, nx * push, ny * push);
     }
   }
 }
+// Move a unit by (dx,dy) unless that enters a blocked tile; slide along walls if possible.
 function nudge(state, u, dx, dy) {
-  const nx = u.x + dx, ny = u.y + dy;
-  if (passable(state.map, Math.floor(nx), Math.floor(ny)) || (Math.floor(nx) === Math.floor(u.x) && Math.floor(ny) === Math.floor(u.y))) { u.x = nx; u.y = ny; }
+  const ok = (x, y) => passable(state.map, Math.floor(x), Math.floor(y)) || (Math.floor(x) === Math.floor(u.x) && Math.floor(y) === Math.floor(u.y));
+  if (ok(u.x + dx, u.y + dy)) { u.x += dx; u.y += dy; }
+  else if (ok(u.x + dx, u.y)) u.x += dx;
+  else if (ok(u.x, u.y + dy)) u.y += dy;
 }
 
 // ---- unit behaviour ----

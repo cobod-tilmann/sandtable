@@ -49,8 +49,18 @@ function rectDist(x, y, r) {
 export function findPath(map, sx, sy, goal) {
   gen++;
   if (gen === 0xffffffff) { stamp.fill(0); closed.fill(0); gen = 1; }
-  const stx = Math.max(0, Math.min(MAP_W - 1, Math.floor(sx)));
-  const sty = Math.max(0, Math.min(MAP_H - 1, Math.floor(sy)));
+  let stx = Math.max(0, Math.min(MAP_W - 1, Math.floor(sx)));
+  let sty = Math.max(0, Math.min(MAP_H - 1, Math.floor(sy)));
+  // A unit squeezed into a blocked tile (e.g. a tree edge) starts from the nearest free tile instead
+  if (!passable(map, stx, sty)) {
+    let best = null, bd = Infinity;
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+      if (!passable(map, stx + dx, sty + dy)) continue;
+      const d = Math.hypot(stx + dx + 0.5 - sx, sty + dy + 0.5 - sy);
+      if (d < bd) { bd = d; best = [stx + dx, sty + dy]; }
+    }
+    if (best) [stx, sty] = best;
+  }
   const isGoal = (x, y) => {
     const d = rectDist(x, y, goal);
     return goal.adjacent ? d <= 1.5 && passable(map, x, y) : d === 0;
@@ -95,5 +105,6 @@ export function findPath(map, sx, sy, goal) {
   const path = [];
   for (let n = end; n !== -1 && n !== s; n = came[n]) path.push([(n % MAP_W) + 0.5, ((n / MAP_W) | 0) + 0.5]);
   path.reverse();
+  if (stx !== Math.floor(sx) || sty !== Math.floor(sy)) path.unshift([stx + 0.5, sty + 0.5]);
   return { path, reached: found >= 0 };
 }
