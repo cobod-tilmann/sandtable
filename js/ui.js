@@ -18,6 +18,7 @@ export function initUI() {
     const goal = { res100: 100, res200: 200 }[state.goal];
     $('r-town').querySelector('b').textContent = (p.residents || 0) + (goal ? '/' + goal : '');
     $('r-town').firstChild.textContent = state.aiMode === 'friendly' && !state.provoked ? '☮️' : '🏘️';
+    for (const g of ['wheat', 'flour', 'bread', 'iron', 'tools', 'wool', 'cloth']) { const el = $('g-' + g); if (el) el.querySelector('b').textContent = Math.floor(p.res[g] || 0); }
     const t = Math.floor(state.time);
     $('clock').textContent = (state.aiMode === 'friendly' && !state.provoked ? '☮️ ' : '') + `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
     $('idle-count').textContent = extra.idle ? extra.idle : '';

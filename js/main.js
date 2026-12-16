@@ -8,12 +8,12 @@ import { createRenderer } from './render.js';
 import { attachInput } from './input.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.2.0';
+const VERSION = 'v0.2.1';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
-const ICON = { villager: '👷', swordsman: '🗡️', archer: '🏹', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼' };
+const ICON = { villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️' };
 const NEED_ICON = { food: '🍖', bread: '🍞', cloth: '🧶', chapel: '⛪', wood: '🪵', tools: '🛠️', full: '' };
-const RES_NAME = { 1: 'Trees', 2: 'Gold mine', 3: 'Stone', 4: 'Berry bush' };
+const RES_NAME = { 1: 'Trees', 2: 'Gold mine', 3: 'Stone', 4: 'Berry bush', 5: 'Iron deposit' };
 
 const canvas = document.getElementById('game');
 const mini = document.getElementById('minimap');
@@ -107,6 +107,7 @@ function onTap(sx, sy) {
       if (b.owner !== 0) { S.cmdAttack(state, ids, b.id); marker(wx, wy, '#ff5a4a'); return; }
       if (vills.length && !b.done) { S.cmdBuild(state, vills.map(v => v.id), b.id); marker(wx, wy, '#f0c040'); return; }
       if (vills.length && b.type !== 'farm' && b.hp < BUILDINGS[b.type].hp) { S.cmdRepair(state, vills.map(v => v.id), b.id); marker(wx, wy, '#f0c040'); return; }
+      if (vills.length && BUILDINGS[b.type].prod) { const w = S.cmdWork(state, vills.map(v => v.id), b.id); if (w) ui.toast(`No free ${BUILDINGS[b.type].name} for ${w} villager${w > 1 ? 's' : ''} – one worker each`); marker(wx, wy, '#f0c040'); return; }
       if (vills.length && b.type === 'farm') { const w = S.cmdFarm(state, vills.map(v => v.id), b.id); if (w) ui.toast(`🌾 No free field for ${w} villager${w > 1 ? 's' : ''} – one farmer per field`); marker(wx, wy, '#f0c040'); return; }
       if (vills.length && BUILDINGS[b.type].dropoff && vills.some(v => v.carry.n > 0)) { S.cmdDropoff(state, vills.map(v => v.id), b.id); marker(wx, wy, '#f0c040'); return; }
       select([b.id]); return;
@@ -205,7 +206,7 @@ function buildPanel() {
     if (sel.inspect) {
       const i = idx(sel.inspect.tx, sel.inspect.ty);
       const t = state.map.res[i];
-      if (t) return ui.setPanel({ icon: { 1: '🌲', 2: '🪙', 3: '🪨', 4: '🫐' }[t], title: RES_NAME[t], sub: `${state.map.amt[i]} ${TILE_RES[t].res} left`, close: deselect }, 'insp|' + i + '|' + state.map.amt[i]);
+      if (t) return ui.setPanel({ icon: { 1: '🌲', 2: '🪙', 3: '🪨', 4: '🫐', 5: '⛓️' }[t], title: RES_NAME[t], sub: `${state.map.amt[i]} ${TILE_RES[t].res} left`, close: deselect }, 'insp|' + i + '|' + state.map.amt[i]);
     }
     return ui.setPanel({ note: 'Tap a unit or building to select it. Drag to scroll, pinch to zoom. ⬚ = box select.' }, 'none');
   }
@@ -259,9 +260,24 @@ function buildPanel() {
   else if (own && def.pop) sub = `+${def.pop} population`;
   else if (own && def.dropoff) sub = 'Villagers drop off resources here';
   if (own && b.done && b.type === 'farm') {
+    const wheat = b.crop === 'wheat';
+    buttons.push({ icon: wheat ? '🌾' : '🍖', label: wheat ? 'Crop: wheat' : 'Crop: food', onClick: () => { S.cmdSetCrop(state, b.id, wheat ? 'food' : 'wheat'); ui.toast(wheat ? '🍖 This field now grows food' : '🌾 This field now grows wheat for the mill'); } });
     const on = b.resow !== false;
     buttons.push({ icon: on ? '🔁' : '⏸️', label: on ? 'Auto-resow on' : 'Auto-resow off', cls: on ? 'on' : '',
       onClick: () => { const n = S.cmdSetResow(state, b.id, !on); ui.toast(`🌾 Auto-resow ${!on ? 'on' : 'off'}${n > 1 ? ` for ${n} connected fields` : ''}`); } });
+  }
+  if (own && b.done && def.prod) {
+    const recipe = `${Object.entries(def.prod.in).map(([k, v]) => v + RES_ICON[k]).join(' + ')} → ${Object.entries(def.prod.out).map(([k, v]) => v + RES_ICON[k]).join('')} every ${def.prod.time}s`;
+    const status = { working: `Working ${Math.floor((b.pt || 0) * 100)}%`, noworker: '👷 No worker – tap it with a villager', noinput: `Waiting for ${(b.missing || []).map(k => RES_ICON[k] + ' ' + k).join(', ')}`, full: 'Storage full – cart on its way', nostore: '📦 No Storehouse/Town Center within 16 tiles' }[b.status] || '';
+    sub = status;
+    note = recipe;
+    if (!S.activeWorker(state, b)) buttons.push({ icon: '👷', label: 'Get worker', onClick: () => {
+      const [cx, cy] = S.centerOf(b);
+      const cand = state.ents.filter(e => e.type === 'villager' && e.owner === 0 && (!e.task || e.task.k === 'gather'))
+        .sort((a, c) => (!!a.task - !!c.task) || Math.hypot(a.x - cx, a.y - cy) - Math.hypot(c.x - cx, c.y - cy));
+      if (!cand.length) return ui.toast('No idle or gathering villager available');
+      S.cmdWork(state, [cand[0].id], b.id); ui.toast('👷 A villager is on the way');
+    } });
   }
   if (own && b.type === 'towncenter') {
     const pl = state.players[0];
@@ -277,14 +293,14 @@ function buildPanel() {
     if (b.queue[0] && b.queue[0].blocked) sub = '⚠️ Population limit – build houses';
   }
   return ui.setPanel({ icon: ICON[b.type], title, sub, hp: [b.hp, def.hp], buttons, queue, note, close: deselect },
-    `b|${b.id}|${b.resow}|${sub}|${note}|${Math.ceil(b.hp)}|${b.queue.map(q => q.type + Math.floor(q.t / UNITS[q.type].time * 20)).join(',')}|${affordSig}`);
+    `b|${b.id}|${b.resow}|${b.crop}|${!!S.activeWorker(state, b)}|${sub}|${note}|${Math.ceil(b.hp)}|${b.queue.map(q => q.type + Math.floor(q.t / UNITS[q.type].time * 20)).join(',')}|${affordSig}`);
 }
 
 function taskText(u) {
   const t = u.task;
   if (!t) return 'Idle';
   if (t.k === 'farm') { const f = state.byId.get(t.id); if (f && f.food <= 0 && t.ph === 'work') return 'Sowing the field'; }
-  return { move: 'Moving', amove: 'Attack-moving', attack: 'Attacking', gather: `Gathering ${t.res}`, farm: 'Farming', build: 'Building', repair: 'Repairing', drop: 'Dropping off' }[t.k] || '';
+  return { move: 'Moving', amove: 'Attack-moving', attack: 'Attacking', gather: `Gathering ${t.res}`, farm: 'Farming', work: 'Working', build: 'Building', repair: 'Repairing', drop: 'Dropping off' }[t.k] || '';
 }
 
 function startPlacing(type) {
@@ -427,6 +443,8 @@ const HELP = `
 <li>Houses add population. Farms give food once the berries run out; when a field is empty its farmer resows it for 🪵60. Each farm has an auto-resow toggle that also applies to farms touching it; new farms placed next to a field copy its setting. Tap a fallow field with a villager to resow it by hand. Storehouses shorten walks.</li>
 <li><b>Territory</b>: most buildings must go inside your dashed border. Town Centers, Storehouses and Watch Towers can be built anywhere you have explored – that is how you expand.</li>
 <li><b>Residents</b> move into houses while their needs are met and pay taxes in gold. Full huts upgrade to Citizen houses once you have bread, and later to Townhouses (bread, cloth and a chapel nearby). No food → residents leave.</li>
+<li><b>Production</b>: fields can grow 🍖 food or 🌾 wheat (button in the field's panel). Mill: wheat → flour, Bakery: flour → bread, Toolmaker: iron + wood → tools. Each needs one worker (tap it with a villager) and a Storehouse or Town Center within 16 tiles; carts bring the goods there.</li>
+<li>Men-at-Arms and Crossbowmen need 🛠️ tools.</li>
 <li>💤 jumps to idle villagers, ⚔️ selects your army, 🏰 your Town Center.</li>
 <li>Each field holds one farmer; extra villagers sent to a field take the nearest free one.</li>
 <li>Enemy ☮️ Friendly: nobody attacks automatically until you hurt the enemy, and its army stays at most 25% bigger than yours (minimum 3). ⚔️ Aggressive: the enemy attacks after a few minutes. Switch any time in the menu. Destroy its Town Center and villagers to win.</li>

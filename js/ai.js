@@ -1,7 +1,7 @@
 // Simple scripted computer opponent. Uses the same commands as the player.
 import { UNITS, BUILDINGS, POP_MAX } from './config.js';
 import { TC_POS, findNearestResource } from './map.js';
-import { atPeace, cmdRepair, cmdTrain, cmdPlaceBuilding, cmdGather, cmdFarm, cmdMove, canPlace, canAfford, centerOf, distToRect, rectOf } from './sim.js';
+import { activeWorker, cmdWork, cmdSetCrop, atPeace, cmdRepair, cmdTrain, cmdPlaceBuilding, cmdGather, cmdFarm, cmdMove, canPlace, canAfford, centerOf, distToRect, rectOf } from './sim.js';
 
 const SHARE = { food: 0.5, wood: 0.32, gold: 0.18 };
 const ARMY_MAX = 30;
@@ -49,7 +49,7 @@ function think(state, p, ai) {
   const res = me.res;
 
   // --- villagers ---
-  if (tc && tc.queue.length === 0 && vills.length < 22 && me.pop < me.popCap) cmdTrain(state, tc.id, 'villager');
+  if (tc && tc.queue.length === 0 && vills.length < 28 && me.pop < me.popCap) cmdTrain(state, tc.id, 'villager');
 
   // --- buildings ---
   const building = bs.filter(b => !b.done);
@@ -60,9 +60,40 @@ function think(state, p, ai) {
     if (tree) build(state, p, 'storehouse', [tree.tx, tree.ty], vills, 2);
   } else if (vills.length >= 10 && !has('barracks').length && res.wood >= 150) build(state, p, 'barracks', base, vills, 5);
   else if (has('barracks').some(b => b.done) && !has('tower').length && res.stone >= 100 && res.wood >= 25) build(state, p, 'tower', [base[0] - 5, base[1] + 5], vills, 0);
+  // production chains once the basics stand: tools first (army), then bread (house upgrades)
+  else if (vills.length >= 14 && has('barracks').length && !building.length) {
+    for (const t of ['toolmaker', 'mill', 'bakery']) {
+      if (has(t).length) continue;
+      if (canAfford(state, p, BUILDINGS[t].cost)) build(state, p, t, base, vills, 4);
+      break;
+    }
+  }
+
+  // --- production: workers and wheat fields ---
+  for (const b of bs) {
+    if (!b.done || !BUILDINGS[b.type].prod || activeWorker(state, b)) continue;
+    const cand = vills.filter(v => !v.task || v.task.k === 'gather' && v.task.res === 'wood');
+    if (!cand.length) break;
+    const [cx, cy] = centerOf(b);
+    cand.sort((a, c) => Math.hypot(a.x - cx, a.y - cy) - Math.hypot(c.x - cx, c.y - cy));
+    cmdWork(state, [cand[0].id], b.id);
+  }
+  // more fields when food runs low and wood piles up: a wood gatherer builds it and becomes its farmer
+  const farmsBuilding = has('farm').filter(f => !f.done).length;
+  if (res.food < 150 && res.wood > 250 && farmsBuilding < 2) {
+    const v = vills.find(x => x.task && x.task.k === 'gather' && x.task.res === 'wood');
+    const spot = v && findSpot(state, p, 'farm', base, 0, 3);
+    if (spot) cmdPlaceBuilding(state, p, 'farm', spot[0], spot[1], [v.id]);
+  }
+  // wheat for the mill: 1 field in 3 (at least 1)
+  if (has('mill').some(b => b.done)) {
+    const farms = has('farm').filter(f => f.done);
+    const wheat = farms.filter(f => f.crop === 'wheat').length;
+    if (wheat < Math.max(1, Math.floor(farms.length / 3)) && farms.length >= 2) { const f = farms.find(x => x.crop !== 'wheat'); if (f) cmdSetCrop(state, f.id, 'wheat'); }
+  }
 
   // --- economy: give idle villagers work ---
-  const counts = { food: 0, wood: 0, gold: 0, stone: 0 };
+  const counts = { food: 0, wood: 0, gold: 0, stone: 0, iron: 0 };
   for (const v of vills) {
     const t = v.task;
     if (!t) continue;
@@ -78,6 +109,7 @@ function think(state, p, ai) {
       if (ratio < worst) { worst = ratio; pick = r; }
     }
     if (wantStone && counts.stone < 2) pick = 'stone';
+    else if (has('toolmaker').length && counts.iron < 2 && res.iron < 60) pick = 'iron';
     if (pick === 'food' && assignFood(state, p, v, base, bs, res)) { counts.food++; continue; }
     if (pick === 'food') pick = 'wood';
     const from = pick === 'wood' && has('storehouse').find(b => b.done) ? centerOf(has('storehouse').find(b => b.done)) : base;
@@ -95,7 +127,10 @@ function think(state, p, ai) {
   for (const b of barracks) {
     if (b.queue.length >= 2 || army.length + inTraining >= cap || me.pop >= me.popCap) continue;
     inTraining++;
-    const type = ai.mil++ % 3 === 2 ? 'archer' : 'swordsman';
+    // elite units when tools are in stock, basic ones otherwise
+    const k = ai.mil++ % 3;
+    const elite = k === 2 ? 'crossbow' : 'manatarms', basic = k === 2 ? 'archer' : 'swordsman';
+    const type = canAfford(state, p, UNITS[elite].cost) ? elite : basic;
     if (canAfford(state, p, UNITS[type].cost)) cmdTrain(state, b.id, type);
   }
 

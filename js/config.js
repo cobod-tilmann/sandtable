@@ -9,25 +9,30 @@ export const CARRY = 10;           // resources a villager carries per trip
 export const RES_TYPES = ['food', 'wood', 'gold', 'stone'];
 
 // Tile resources (stored in map.res as these codes)
-export const R = { NONE: 0, TREE: 1, GOLD: 2, STONE: 3, BERRY: 4 };
+export const R = { NONE: 0, TREE: 1, GOLD: 2, STONE: 3, BERRY: 4, IRON: 5 };
 export const TILE_RES = {
   [R.TREE]:  { res: 'wood',  amount: 100, rate: 0.55 },
   [R.GOLD]:  { res: 'gold',  amount: 300, rate: 0.45 },
   [R.STONE]: { res: 'stone', amount: 250, rate: 0.40 },
   [R.BERRY]: { res: 'food',  amount: 125, rate: 0.60 },
+  [R.IRON]:  { res: 'iron',  amount: 250, rate: 0.40 },
 };
 export const FARM_RATE = 0.45;
 
-export const START_RES = { food: 200, wood: 200, gold: 100, stone: 100 };
+// Goods made in production chains (shown in the second row of the top bar)
+export const GOODS = ['wheat', 'flour', 'bread', 'iron', 'tools'];
+export const START_RES = { food: 200, wood: 200, gold: 100, stone: 100, wheat: 0, flour: 0, bread: 0, iron: 0, tools: 0 };
 
 // speed in tiles/second, range in tiles, cooldown in seconds, time = train seconds
 export const UNITS = {
   villager:  { name: 'Villager',  hp: 25, speed: 1.6, attack: 3, range: 0.5, cooldown: 1.5, armor: 0, sight: 5, cost: { food: 50 }, time: 12, radius: 0.28 },
   swordsman: { name: 'Swordsman', hp: 60, speed: 1.5, attack: 8, range: 0.5, cooldown: 1.3, armor: 1, sight: 5, cost: { food: 60, gold: 20 }, time: 18, radius: 0.32, military: true },
+  manatarms: { name: 'Man-at-Arms', hp: 100, speed: 1.4, attack: 12, range: 0.5, cooldown: 1.4, armor: 3, sight: 5, cost: { food: 60, gold: 40, tools: 3 }, time: 24, radius: 0.34, military: true },
+  crossbow:  { name: 'Crossbowman', hp: 45, speed: 1.6, attack: 8, range: 5, cooldown: 2.0, armor: 1, sight: 7, cost: { wood: 40, gold: 40, tools: 2 }, time: 24, radius: 0.3, military: true, projectile: true },
   archer:    { name: 'Archer',    hp: 35, speed: 1.6, attack: 5, range: 4.5, cooldown: 1.8, armor: 0, sight: 7, cost: { wood: 25, gold: 45 }, time: 20, radius: 0.3, military: true, projectile: true },
 };
 
-const ALL = ['food', 'wood', 'gold', 'stone'];
+const ALL = ['food', 'wood', 'gold', 'stone', 'iron', 'wheat'];
 
 // size = footprint in tiles (square). walkable = units can walk on it (farms).
 export const BUILDINGS = {
@@ -35,12 +40,16 @@ export const BUILDINGS = {
   house:      { name: 'House',       size: 2, hp: 300,  sight: 3, cost: { wood: 30 }, buildTime: 15, pop: 5, armor: 2 },
   farm:       { name: 'Farm',        size: 2, hp: 100,  sight: 2, cost: { wood: 60 }, buildTime: 10, walkable: true, food: 300, armor: 0, resowCost: { wood: 60 }, sowTime: 5 },
   storehouse: { name: 'Storehouse', short: 'Store',  size: 2, hp: 400,  sight: 4, cost: { wood: 100 }, buildTime: 20, dropoff: ALL, armor: 2 },
-  barracks:   { name: 'Barracks',    size: 3, hp: 800,  sight: 5, cost: { wood: 150 }, buildTime: 30, trains: ['swordsman', 'archer'], armor: 2 },
+  barracks:   { name: 'Barracks',    size: 3, hp: 800,  sight: 5, cost: { wood: 150 }, buildTime: 30, trains: ['swordsman', 'archer', 'manatarms', 'crossbow'], armor: 2 },
+  // production: one worker (villager); takes inputs from stock, a cart brings the output to the nearest Storehouse/Town Center
+  mill:       { name: 'Mill',        size: 2, hp: 400, sight: 3, cost: { wood: 100, stone: 20 }, buildTime: 25, armor: 2, prod: { in: { wheat: 2 }, out: { flour: 1 }, time: 10 } },
+  bakery:     { name: 'Bakery',      size: 2, hp: 400, sight: 3, cost: { wood: 80, stone: 30 },  buildTime: 25, armor: 2, prod: { in: { flour: 1 }, out: { bread: 2 }, time: 10 } },
+  toolmaker:  { name: 'Toolmaker',   short: 'Tools', size: 2, hp: 400, sight: 3, cost: { wood: 100, stone: 50 }, buildTime: 30, armor: 2, prod: { in: { iron: 2, wood: 1 }, out: { tools: 1 }, time: 15 } },
   tower:      { name: 'Watch Tower', short: 'Tower', size: 1, hp: 500,  sight: 8, cost: { wood: 25, stone: 100 }, buildTime: 30, attack: 6, range: 7, cooldown: 2, armor: 3 },
 };
 
 // Order of the build menu for villagers
-export const BUILD_MENU = ['house', 'farm', 'storehouse', 'barracks', 'tower', 'towncenter'];
+export const BUILD_MENU = ['house', 'farm', 'storehouse', 'mill', 'bakery', 'toolmaker', 'barracks', 'tower', 'towncenter'];
 
 export const HELP_RADIUS = 8;      // tiles: idle villagers this close to a new foundation come and help
 export const INTERACT = 0.6;       // tiles: how close a villager must be to gather/build/drop off
@@ -73,4 +82,7 @@ export const GOALS = [
 export const PLAYER_COLORS = ['#2f6fdf', '#d6402f'];
 export const PLAYER_NAMES = ['You', 'Enemy'];
 
-export const RES_ICON = { food: '🍖', wood: '🪵', gold: '🪙', stone: '🪨' };
+export const RES_ICON = { food: '🍖', wood: '🪵', gold: '🪙', stone: '🪨', wheat: '🌾', flour: '🍚', bread: '🍞', iron: '⛓️', tools: '🛠️', wool: '🐑', cloth: '🧶' };
+export const PROD_BUFFER = 4;      // output units a production building holds before it stops
+export const CART_SPEED = 2.2;     // tiles/s
+export const CART_RANGE = 16;      // max distance (tiles) to a Storehouse/Town Center for carts

@@ -1,6 +1,7 @@
 // Anno-style economy: territory, residents in houses, consumption, taxes, house upgrades.
 // Runs inside sim.update(); no DOM access.
-import { MAP_W, MAP_H, BUILDINGS, TERRITORY, FREE_PLACE, HOUSE_TIERS, CONSUME, GROW_TIME, LEAVE_TIME, UPGRADE_TIME } from './config.js';
+import { MAP_W, MAP_H, BUILDINGS, TERRITORY, FREE_PLACE, HOUSE_TIERS, CONSUME, GROW_TIME, LEAVE_TIME, UPGRADE_TIME, PROD_BUFFER, CART_SPEED, CART_RANGE } from './config.js';
+import { findPath } from './path.js';
 
 const N = MAP_W * MAP_H;
 
@@ -126,6 +127,83 @@ function tickPlayer(state, p, dt) {
   pl.residents = residents;
   pl.taxPerMin = taxPerMin;
   pl.short = [...short];
+}
+
+// ---------- production chains ----------
+// A production building with a worker on site takes its inputs from the owner's stock, works for
+// prod.time seconds and puts the output into a small buffer. A cart then carries the buffer to the
+// nearest Storehouse / Town Center (within CART_RANGE) and comes back.
+// b.status: 'working' | 'noworker' | 'noinput' | 'full' | 'nostore'
+
+function workerOnSite(state, b) {
+  const w = b.worker && state.byId.get(b.worker);
+  return !!(w && !w.dead && w.task && w.task.k === 'work' && w.task.id === b.id && w.task.ph === 'work');
+}
+
+function nearestStore(state, b) {
+  const cx = b.tx + b.size / 2, cy = b.ty + b.size / 2;
+  let best = null, bd = Infinity;
+  for (const e of state.ents) {
+    if (e.kind !== 'b' || e.owner !== b.owner || !e.done || e.dead || !(e.type === 'storehouse' || e.type === 'towncenter')) continue;
+    const d = Math.hypot(e.tx + e.size / 2 - cx, e.ty + e.size / 2 - cy);
+    if (d < bd) { bd = d; best = e; }
+  }
+  return bd <= CART_RANGE ? best : null;
+}
+
+export function updateProduction(state, dt) {
+  if (!state.carts) state.carts = [];
+  for (const b of state.ents) {
+    const prod = BUILDINGS[b.type] && BUILDINGS[b.type].prod;
+    if (!prod || !b.done || b.dead) continue;
+    if (b.out == null) { b.out = 0; b.pt = null; }
+    const pl = state.players[b.owner];
+    const store = nearestStore(state, b);
+    // ship the buffer
+    if (b.out > 0 && !b.cart && store) {
+      const from = [b.tx + b.size / 2, b.ty + b.size / 2];
+      const { path } = findPath(state.map, from[0], from[1], { x: store.tx, y: store.ty, w: store.size, h: store.size, adjacent: true });
+      const good = Object.keys(prod.out)[0];
+      const cart = { id: state.nextId++, owner: b.owner, from: b.id, to: store.id, x: from[0], y: from[1] + b.size / 2 - 0.2, path, back: false, good, n: b.out };
+      b.out = 0; b.cart = cart.id;
+      state.carts.push(cart);
+    }
+    if (!workerOnSite(state, b)) { b.status = 'noworker'; continue; }
+    if (!store) { b.status = 'nostore'; continue; }
+    if (b.pt == null) {
+      if (b.out >= PROD_BUFFER) { b.status = 'full'; continue; }
+      const missing = Object.entries(prod.in).filter(([k, v]) => (pl.res[k] || 0) < v).map(([k]) => k);
+      if (missing.length) { b.status = 'noinput'; b.missing = missing; continue; }
+      for (const [k, v] of Object.entries(prod.in)) pl.res[k] -= v;
+      b.pt = 0;
+    }
+    b.status = 'working'; b.missing = null;
+    b.pt += dt / prod.time;
+    if (b.pt >= 1) { b.pt = null; for (const v of Object.values(prod.out)) b.out += v; }
+  }
+  // carts
+  for (const c of state.carts) {
+    let budget = CART_SPEED * dt;
+    while (c.path.length && budget > 0) {
+      const [px, py] = c.path[0];
+      const d = Math.hypot(px - c.x, py - c.y);
+      if (d <= budget) { c.x = px; c.y = py; c.path.shift(); budget -= d; }
+      else { c.x += (px - c.x) / d * budget; c.y += (py - c.y) / d * budget; c.face = px >= c.x ? 1 : -1; budget = 0; }
+    }
+    if (c.path.length) continue;
+    if (!c.back) {
+      state.players[c.owner].res[c.good] = (state.players[c.owner].res[c.good] || 0) + c.n;
+      c.n = 0; c.back = true;
+      const home = state.byId.get(c.from);
+      if (!home || home.dead) { c.done = true; continue; }
+      c.path = findPath(state.map, c.x, c.y, { x: home.tx, y: home.ty, w: home.size, h: home.size, adjacent: true }).path;
+    } else {
+      c.done = true;
+      const home = state.byId.get(c.from);
+      if (home) home.cart = null;
+    }
+  }
+  if (state.carts.some(c => c.done)) state.carts = state.carts.filter(c => !c.done);
 }
 
 // Text-friendly summary for the UI.

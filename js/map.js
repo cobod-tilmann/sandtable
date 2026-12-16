@@ -106,8 +106,11 @@ function tryGenerate(seed) {
   // stone
   for (const [x, y] of [[7, 4], [8, 4], [7, 5], [8, 5]]) sym(bx + x, by + y, (a, b) => setRes(a, b, R.STONE));
 
-  // Contested gold / stone near the middle
-  const extras = [[R.GOLD, 5], [R.GOLD, 5], [R.STONE, 4]];
+  // iron, at the back of the base
+  for (const [x, y] of [[-4, 1], [-4, 2], [-5, 1], [-5, 2]]) sym(bx + x, by + y, (a, b) => setRes(a, b, R.IRON));
+
+  // Contested gold / stone / iron near the middle
+  const extras = [[R.GOLD, 5], [R.GOLD, 5], [R.STONE, 4], [R.IRON, 5]];
   for (const [type, n] of extras) {
     const cx = 14 + Math.floor(rand() * (W - 28)), cy = 14 + Math.floor(rand() * (H - 28));
     if (distToBase(cx, cy) < 14) continue;

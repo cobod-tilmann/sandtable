@@ -1,5 +1,5 @@
 // Canvas rendering: terrain (pre-baked), buildings, units, fog, overlays and minimap.
-import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, R, PLAYER_COLORS, HOUSE_TIERS } from './config.js';
+import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, R, PLAYER_COLORS, HOUSE_TIERS, RES_ICON } from './config.js';
 import { idx } from './map.js';
 import { isVisibleTo0, maxHp, centerOf } from './sim.js';
 import { houseInfo } from './economy.js';
@@ -54,8 +54,8 @@ export function createRenderer(canvas, mini) {
       const g = 28 + v * 10;
       tctx.fillStyle = `hsl(${110 + v * 20}, 45%, ${g - 6}%)`; circle(tctx, px + 16, py + 13, 11);
       tctx.fillStyle = `hsl(${110 + v * 20}, 45%, ${g}%)`; circle(tctx, px + 13, py + 10, 7); circle(tctx, px + 20, py + 12, 6);
-    } else if (t === R.GOLD || t === R.STONE) {
-      const base = t === R.GOLD ? ['#b8901e', '#e9c13c', '#fff2a8'] : ['#77777a', '#a4a4a8', '#d8d8dc'];
+    } else if (t === R.GOLD || t === R.STONE || t === R.IRON) {
+      const base = t === R.GOLD ? ['#b8901e', '#e9c13c', '#fff2a8'] : t === R.IRON ? ['#4a3530', '#7a4f40', '#c08060'] : ['#77777a', '#a4a4a8', '#d8d8dc'];
       for (let k = 0; k < 3; k++) {
         const cx = px + 8 + hash(x, y, k + 3) * 16, cy = py + 10 + hash(x, y, k + 5) * 14, r = 5 + hash(x, y, k + 7) * 4;
         tctx.fillStyle = base[0]; poly(tctx, cx, cy + 1, r + 1);
@@ -91,6 +91,7 @@ export function createRenderer(canvas, mini) {
       else if (m.res[i] === R.GOLD) c = [235, 195, 60];
       else if (m.res[i] === R.STONE) c = [170, 170, 175];
       else if (m.res[i] === R.BERRY) c = [190, 50, 70];
+      else if (m.res[i] === R.IRON) c = [130, 80, 65];
       d[i * 4] = c[0]; d[i * 4 + 1] = c[1]; d[i * 4 + 2] = c[2]; d[i * 4 + 3] = 255;
     }
     mbctx.putImageData(miniImg, 0, 0);
@@ -135,6 +136,12 @@ export function createRenderer(canvas, mini) {
       if (sel.has(u.id)) selRing(ctx, u.x * TILE, u.y * TILE + 2, 11, 5);
       drawUnit(ctx, u, now);
     }
+    // carts
+    for (const c of state.carts || []) {
+      if (c.owner !== 0 && !state.visible[Math.floor(c.y) * MAP_W + Math.floor(c.x)]) continue;
+      if (!inView(c.x * TILE, c.y * TILE)) continue;
+      drawCart(ctx, c, now);
+    }
     // projectiles
     ctx.strokeStyle = '#3a2a18'; ctx.lineWidth = 1.5;
     for (const p of state.projectiles) {
@@ -157,10 +164,10 @@ export function createRenderer(canvas, mini) {
       const w = e.kind === 'u' ? 18 : e.size * 18;
       bar(ctx, cx - w / 2, cy, w, 3, e.hp / hp, e.owner === 0 ? '#5fd35f' : '#e0503c');
     }
-    // house status bubbles (own houses): missing need or upgrading
+    // status bubbles (own houses and production buildings)
     for (const b of bs) {
-      if (b.type !== 'house' || b.owner !== 0 || !b.done) continue;
-      const icon = houseBubble(state, b);
+      if (b.owner !== 0 || !b.done) continue;
+      const icon = b.type === 'house' ? houseBubble(state, b) : BUILDINGS[b.type].prod ? prodBubble(b) : null;
       if (icon) bubble(ctx, (b.tx + b.size / 2) * TILE, b.ty * TILE - 12, icon, now);
     }
     // construction progress
@@ -229,6 +236,26 @@ function houseBubble(state, b) {
   if (miss) return NEED_ICON[miss.need];
   if (b.upT > 0) return '⬆️';
   return null;
+}
+function prodBubble(b) {
+  return { noworker: '👷', nostore: '📦', full: '⏸️', noinput: b.missing && RES_ICON[b.missing[0]] }[b.status] || null;
+}
+function drawCart(c, cart, now) {
+  const x = cart.x * TILE, y = cart.y * TILE;
+  const col = PLAYER_COLORS[cart.owner];
+  c.save(); c.translate(x, y); c.scale(cart.face || 1, 1);
+  c.fillStyle = 'rgba(0,0,0,0.25)'; ellipse(c, 0, 2, 9, 3);
+  c.fillStyle = '#8a5a2b'; c.fillRect(-8, -9, 13, 7);
+  c.fillStyle = shade(col, 0.9); c.fillRect(-8, -10, 13, 2);
+  c.strokeStyle = '#3a2a18'; c.lineWidth = 1.5;
+  const a = now / 150;
+  for (const wx of [-5, 3]) { c.beginPath(); c.arc(wx, -1, 3, 0, Math.PI * 2); c.stroke(); c.beginPath(); c.moveTo(wx + Math.cos(a) * 3, -1 + Math.sin(a) * 3); c.lineTo(wx - Math.cos(a) * 3, -1 - Math.sin(a) * 3); c.stroke(); }
+  c.fillStyle = '#6b4a2b'; c.fillRect(5, -6, 6, 1.5); // shaft
+  c.restore();
+  if (cart.n > 0) {
+    c.font = '9px -apple-system, "Apple Color Emoji", sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillText(RES_ICON[cart.good] || '', x - 1, y - 14);
+  }
 }
 function bubble(c, x, y, icon, now) {
   const bob = Math.sin(now / 300 + x) * 1.5;
@@ -322,6 +349,19 @@ function drawUnit(c, u, now) {
     c.save(); c.translate(5, -9); c.rotate(sw);
     c.fillStyle = '#d9dde3'; c.fillRect(-0.75, -11, 1.5, 11); c.fillStyle = '#6b4a2b'; c.fillRect(-2, -1, 4, 1.5);
     c.restore();
+  } else if (u.type === 'manatarms') {
+    c.fillStyle = '#9aa1ab'; c.beginPath(); c.roundRect(-4.5, -21, 9, 8, 2); c.fill();      // great helm
+    c.fillStyle = '#222'; c.fillRect(-3, -17.5, 6, 1);
+    c.fillStyle = shade(col, 0.55); c.fillRect(-9, -13, 6, 10);                              // tower shield
+    c.fillStyle = '#e6d27a'; c.fillRect(-7, -9, 2, 2);
+    const sw = u.swing > 0 ? -0.9 : 0.4;
+    c.save(); c.translate(5, -9); c.rotate(sw);
+    c.fillStyle = '#d9dde3'; c.fillRect(-1, -13, 2, 13); c.fillStyle = '#6b4a2b'; c.fillRect(-2.5, -1, 5, 2);
+    c.restore();
+  } else if (u.type === 'crossbow') {
+    c.fillStyle = '#6b6f77'; c.beginPath(); c.arc(0, -17, 4, Math.PI, 0); c.fill();
+    c.fillStyle = '#7a5230'; c.fillRect(1, -10, 10, 2);                                         // stock
+    c.strokeStyle = '#4a3420'; c.lineWidth = 1.5; c.beginPath(); c.moveTo(10, -15); c.quadraticCurveTo(13, -9, 10, -3); c.stroke();
   } else if (u.type === 'archer') {
     c.fillStyle = '#3d5a2a'; c.beginPath(); c.arc(0, -17, 4, Math.PI, 0); c.fill();
     c.strokeStyle = '#7a5230'; c.lineWidth = 1.3;
@@ -377,6 +417,35 @@ function drawBuilding(c, b, now) {
       c.fillStyle = '#a9a497'; c.fillRect(x + 4, y - 24, s - 8, 8);
       c.fillStyle = col; c.fillRect(x + 8, y - 34, s - 16, 10);
       c.fillStyle = '#222'; c.fillRect(x + 14, y - 8, 4, 7);
+      break;
+    }
+    case 'mill': {
+      c.fillStyle = '#d6cbb2'; c.beginPath(); c.moveTo(x + 14, y + s - 4); c.lineTo(x + 18, y + 14); c.lineTo(x + s - 18, y + 14); c.lineTo(x + s - 14, y + s - 4); c.closePath(); c.fill();
+      c.fillStyle = shade(col, 0.85); c.beginPath(); c.moveTo(x + 16, y + 15); c.lineTo(x + s / 2, y + 4); c.lineTo(x + s - 16, y + 15); c.closePath(); c.fill();
+      c.fillStyle = '#4a3420'; c.fillRect(x + s / 2 - 3, y + s - 12, 6, 8);
+      // sails
+      const ang = b.status === 'working' ? now / 400 : 0.4;
+      c.save(); c.translate(x + s / 2, y + 16); c.rotate(ang);
+      c.fillStyle = '#efe6cf'; c.strokeStyle = '#6b4a2b'; c.lineWidth = 1;
+      for (let k = 0; k < 4; k++) { c.rotate(Math.PI / 2); c.fillRect(-2, -20, 5, 16); c.strokeRect(-2, -20, 5, 16); }
+      c.fillStyle = '#6b4a2b'; circle(c, 0, 0, 2.5);
+      c.restore();
+      break;
+    }
+    case 'bakery': {
+      c.fillStyle = '#b5654a'; c.fillRect(x + 4, y + s * 0.45, s - 8, s * 0.55 - 4);
+      c.fillStyle = shade(col, 0.85); c.fillRect(x + 2, y + s * 0.3, s - 4, s * 0.18);
+      c.fillStyle = '#8e8a80'; c.fillRect(x + s - 16, y + 6, 7, s * 0.3);
+      c.fillStyle = b.status === 'working' ? '#ffb347' : '#3a2a18'; c.beginPath(); c.arc(x + 18, y + s - 10, 6, Math.PI, 0); c.fill(); c.fillRect(x + 12, y + s - 10, 12, 4);
+      c.fillStyle = '#4a3420'; c.fillRect(x + s - 22, y + s - 15, 8, 11);
+      break;
+    }
+    case 'toolmaker': {
+      c.fillStyle = '#9b8f7a'; c.fillRect(x + 4, y + s * 0.4, s - 8, s * 0.6 - 4);
+      c.fillStyle = shade(col, 0.75); c.beginPath(); c.moveTo(x + 2, y + s * 0.42); c.lineTo(x + s / 2, y + 8); c.lineTo(x + s - 2, y + s * 0.42); c.closePath(); c.fill();
+      c.fillStyle = '#3c3c40'; c.fillRect(x + 10, y + s - 12, 14, 5); c.fillRect(x + 14, y + s - 8, 6, 5); // anvil
+      if (b.status === 'working' && Math.sin(now / 90) > 0.7) { c.fillStyle = '#ffd36b'; circle(c, x + 22, y + s - 14, 1.5); circle(c, x + 25, y + s - 16, 1); }
+      c.fillStyle = '#4a3420'; c.fillRect(x + s - 20, y + s - 15, 8, 11);
       break;
     }
     case 'house': {

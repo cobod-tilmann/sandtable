@@ -24,6 +24,7 @@ After the first launch it runs fully offline.
 
 - **Territory**: most buildings must stand inside your dashed border (Town Center radius 10, Storehouse 7). Town Centers, Storehouses and Watch Towers can be built anywhere explored.
 - **Residents** move into houses while their needs are met and pay taxes (gold). Huts (4, food) → Citizen houses (8, + bread) → Townhouses (12, + cloth + chapel). No food → residents leave.
+- **Production chains**: fields grow food or wheat; Mill (wheat → flour), Bakery (flour → bread), Toolmaker (iron + wood → tools). One worker each, carts bring output to a Storehouse/Town Center within 16 tiles. Men-at-Arms and Crossbowmen need tools.
 - **New game**: enemy Friendly/Aggressive and goal Conquest / 100 residents / 200 residents.
 - v0.1 is kept on branch `release/v0.1`.
 
@@ -53,7 +54,7 @@ Note: on iPhone the Home Screen app and Safari have separate storage, and removi
 ## Development
 
 Serve the folder locally (`python3 -m http.server`) and open `http://localhost:8000`.
-Headless AI-vs-AI smoke test: `node tools/headless.js [seed] [minutes]`. Unit crowding test: `node tools/crowd.js`. Farm/resow test: `node tools/farm.js`. Friendly AI + farm handover test: `node tools/peace.js`. Construction test: `node tools/build.js`. AI repair test: `node tools/airepair.js`. Town economy test: `node tools/town.js`.
+Headless AI-vs-AI smoke test: `node tools/headless.js [seed] [minutes]`. Unit crowding test: `node tools/crowd.js`. Farm/resow test: `node tools/farm.js`. Friendly AI + farm handover test: `node tools/peace.js`. Construction test: `node tools/build.js`. AI repair test: `node tools/airepair.js`. Town economy test: `node tools/town.js`. Production chain test: `node tools/chain.js`.
 
 **When you deploy changes, bump `CACHE` in `sw.js`**, or installed copies keep the old version.
 The app picks up the new version on the second launch after a deploy.

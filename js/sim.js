@@ -3,7 +3,7 @@
 import { GOALS, MAP_W, MAP_H, UNITS, BUILDINGS, TILE_RES, R, CARRY, FARM_RATE, START_RES, POP_MAX, INTERACT, HELP_RADIUS, RES_TYPES } from './config.js';
 import { generateMap, passable, idx, inBounds, TC_POS, findNearestResource } from './map.js';
 import { findPath } from './path.js';
-import { updateEconomy, computeTerritory, inTerritory, initHouse } from './economy.js';
+import { updateEconomy, updateProduction, computeTerritory, inTerritory, initHouse } from './economy.js';
 
 const SAVE_VERSION = 2;
 
@@ -22,7 +22,7 @@ export function newGame(seed = (Math.random() * 1e9) | 0, { aiMode = 'aggressive
     fogT: 0, checkT: 0,
     winner: -1,
     aiMode, provoked: false, goal,
-    territoryDirty: true,
+    territoryDirty: true, carts: [],
     events: [], dirtyTiles: [],
     ai: null,
   };
@@ -60,7 +60,8 @@ export function deserialize(json) {
   d.explored = Uint8Array.from(d.explored);
   d.visible = new Uint8Array(n);
   d.byId = new Map();
-  d.events = []; d.dirtyTiles = []; d.projectiles = d.projectiles || [];
+  d.events = []; d.dirtyTiles = []; d.projectiles = d.projectiles || []; d.carts = d.carts || [];
+  for (const p of d.players) for (const g of ['wheat', 'flour', 'bread', 'iron', 'tools', 'wool', 'cloth']) p.res[g] = p.res[g] || 0;
   for (const e of d.ents) {
     d.byId.set(e.id, e);
     if (e.kind === 'b') markFootprint(d, e, true);
@@ -72,6 +73,8 @@ export function deserialize(json) {
 
 // v0.1 saves: add the v0.2 economy fields
 function migrateV1(d) {
+  for (const g of ['wheat', 'flour', 'bread', 'iron', 'tools']) for (const p of d.players) p.res[g] = p.res[g] || 0;
+  d.carts = d.carts || [];
   for (const e of d.ents) if (e.type === 'house') initHouse(e);
   d.goal = d.goal || 'conquest';
   d.version = 2;
@@ -106,7 +109,7 @@ export function addBuilding(state, type, owner, tx, ty, done = false) {
   if (type === 'house') initHouse(b);
   if (done) state.territoryDirty = true;
   if (type === 'farm') {
-    b.food = def.food; b.farmer = 0; b.sow = null; b.fallow = false;
+    b.food = def.food; b.farmer = 0; b.sow = null; b.fallow = false; b.crop = 'food';
     const n = connectedFarms(state, b).find(f => f !== b);
     b.resow = n ? n.resow !== false : true;
   }
@@ -199,7 +202,7 @@ function canPlaceTiles(state, type, tx, ty, { gap = 0, needExplored = false } = 
     if (inner) {
       if (state.map.terrain[i] !== 0 || state.map.res[i] || state.map.occ[i]) return false;
       if (needExplored && !state.explored[i]) return false;
-    } else if (state.map.occ[i] || state.map.res[i] === R.GOLD || state.map.res[i] === R.STONE) return false;
+    } else if (state.map.occ[i] || state.map.res[i] === R.GOLD || state.map.res[i] === R.STONE || state.map.res[i] === R.IRON) return false;
   }
   return true;
 }
@@ -333,6 +336,37 @@ export function cmdBuild(state, ids, bid) {
   }
 }
 
+// Switch what a field grows: 'food' (eaten directly) or 'wheat' (for the mill). Applies to the field only.
+export function cmdSetCrop(state, fid, crop) {
+  const f = get(state, fid);
+  if (f && f.type === 'farm') f.crop = crop;
+}
+
+// Production buildings: one worker each, same hand-over rules as fields.
+export function activeWorker(state, b) {
+  const o = b.worker && get(state, b.worker);
+  return o && !o.dead && o.task && o.task.k === 'work' && o.task.id === b.id ? o : null;
+}
+export function cmdWork(state, ids, bid) {
+  const b = get(state, bid);
+  const vs = clearQueues(units(state, ids)).filter(u => u.type === 'villager');
+  if (!b || !BUILDINGS[b.type].prod || !vs.length) return 0;
+  const [cx, cy] = centerOf(b);
+  const sites = state.ents.filter(e => e.type === b.type && e.owner === b.owner && e.done && !e.dead && (e === b || Math.hypot(centerOf(e)[0] - cx, centerOf(e)[1] - cy) < 12))
+    .sort((a, c) => (a === b ? -1 : c === b ? 1 : Math.hypot(centerOf(a)[0] - cx, centerOf(a)[1] - cy) - Math.hypot(centerOf(c)[0] - cx, centerOf(c)[1] - cy)));
+  vs.sort((a, c) => (activeWorker(state, b) === c) - (activeWorker(state, b) === a));
+  const taken = new Set(), waiting = [];
+  for (const u of vs) {
+    const site = sites.find(x => !taken.has(x.id) && (!activeWorker(state, x) || activeWorker(state, x) === u));
+    if (!site) { waiting.push(u); continue; }
+    taken.add(site.id);
+    site.worker = u.id;
+    u.task = { k: 'work', id: site.id, ph: 'go' }; u.path = null;
+  }
+  if (waiting.length) cmdMove(state, waiting.map(v => v.id), cx, cy + b.size / 2 + 0.6);
+  return waiting.length;
+}
+
 // The villager currently working a field (or heading to it), if any.
 export function activeFarmer(state, f) {
   const o = f.farmer && get(state, f.farmer);
@@ -359,7 +393,8 @@ export function cmdFarm(state, ids, fid) {
     const field = fields.find(x => !taken.has(x.id) && (!activeFarmer(state, x) || activeFarmer(state, x) === u));
     if (!field) { waiting.push(u); continue; }
     taken.add(field.id);
-    if (u.carry.res !== 'food') u.carry = { res: 'food', n: 0 };
+    const crop = field.crop || 'food';
+    if (u.carry.res !== crop) u.carry = { res: crop, n: 0 };
     field.farmer = u.id;
     u.task = { k: 'farm', id: field.id, ph: 'go', sowOrder: field.food <= 0 }; u.path = null;
   }
@@ -390,6 +425,7 @@ export function update(state, dt) {
   separate(state, dt);
   updateProjectiles(state, dt);
   updateEconomy(state, dt);
+  updateProduction(state, dt);
   if (state.ents.some(e => e.dead)) {
     state.ents = state.ents.filter(e => { if (e.dead) state.byId.delete(e.id); return !e.dead; });
     recountPop(state);
@@ -543,6 +579,7 @@ function updateUnit(state, u, dt) {
     case 'attack': doAttack(state, u, t, dt); break;
     case 'gather': doGather(state, u, t, dt); break;
     case 'farm': doFarm(state, u, t, dt); break;
+    case 'work': doWork(state, u, t, dt); break;
     case 'build': doBuild(state, u, t, dt); break;
     case 'repair': doRepair(state, u, t, dt); break;
     case 'drop': {
@@ -718,12 +755,30 @@ function doGather(state, u, t, dt) {
   if (u.carry.n >= CARRY) { t.ph = 'drop'; u.path = null; }
 }
 
+function doWork(state, u, t, dt) {
+  const b = get(state, t.id);
+  if (!b || b.dead || !b.done) { u.task = null; return; }
+  if (b.worker && b.worker !== u.id && activeWorker(state, b) && activeWorker(state, b) !== u) { u.task = null; return; }
+  b.worker = u.id;
+  if (t.ph === 'go') {
+    const r = approach(state, u, rectOf(b), INTERACT, dt);
+    if (r === 'arrived') t.ph = 'work'; else if (r === 'fail') u.task = null;
+    return;
+  }
+  if (distToRect(u.x, u.y, rectOf(b)) > INTERACT + 0.3) { t.ph = 'go'; return; } // pushed away
+  u.working = b.pt != null;
+  u.face = b.tx + b.size / 2 >= u.x ? 1 : -1;
+}
+
 function doFarm(state, u, t, dt) {
   const f = get(state, t.id);
   if (!f || f.dead) {
-    if (u.carry.n > 0) { u.task = { k: 'gather', res: 'food', tx: -1, ty: -1, ph: 'drop' }; return; }
+    if (u.carry.n > 0) { u.task = { k: 'gather', res: u.carry.res, tx: -1, ty: -1, ph: 'drop' }; return; }
     u.task = null; return;
   }
+  // crop changed while carrying the other one: drop that off first
+  if (u.carry.n > 0 && u.carry.res !== (f.crop || 'food') && t.ph !== 'drop') { t.ph = 'drop'; u.path = null; }
+  else if (!u.carry.n && u.carry.res !== (f.crop || 'food')) u.carry.res = f.crop || 'food';
   if (f.farmer && f.farmer !== u.id) { const other = get(state, f.farmer); if (other && other.task && other.task.id === f.id) { u.task = null; return; } }
   f.farmer = u.id;
   if (t.ph === 'drop') {
@@ -817,6 +872,8 @@ function afterBuild(state, u, b) {
   }
   // everyone who helped build a farm starts farming (this field or a free one nearby)
   if (b && !b.dead && b.done && b.type === 'farm') { cmdFarm(state, [u.id], b.id); if (u.task) return; }
+  // builders of a production building become its worker (first one; others look for a free one nearby)
+  if (b && !b.dead && b.done && BUILDINGS[b.type].prod) { cmdWork(state, [u.id], b.id); if (u.task) return; }
   // help with another unfinished building nearby
   for (const e of state.ents) {
     if (e.kind === 'b' && e.owner === u.owner && !e.done && !e.dead && distToRect(u.x, u.y, rectOf(e)) < 6) { u.task = { k: 'build', id: e.id }; return; }
