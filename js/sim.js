@@ -1,6 +1,6 @@
 // Game simulation: state, entities, commands and the per-frame update.
 // No DOM access here, so it can also run headless (node) for testing.
-import { MAP_W, MAP_H, UNITS, BUILDINGS, TILE_RES, R, CARRY, FARM_RATE, START_RES, POP_MAX, INTERACT, RES_TYPES } from './config.js';
+import { MAP_W, MAP_H, UNITS, BUILDINGS, TILE_RES, R, CARRY, FARM_RATE, START_RES, POP_MAX, INTERACT, HELP_RADIUS, RES_TYPES } from './config.js';
 import { generateMap, passable, idx, inBounds, TC_POS, findNearestResource } from './map.js';
 import { findPath } from './path.js';
 
@@ -184,14 +184,28 @@ export function canPlace(state, type, tx, ty, owner, { gap = 0, needExplored = f
 
 // ---------- commands (used by UI and AI) ----------
 
-export function cmdPlaceBuilding(state, owner, type, tx, ty, builderIds) {
+// queue = true: villagers already building finish that first (used when placing several in a row)
+export function cmdPlaceBuilding(state, owner, type, tx, ty, builderIds, { queue = false } = {}) {
   const def = BUILDINGS[type];
   if (!canPlace(state, type, tx, ty, owner, { needExplored: owner === 0 })) return { ok: false, reason: 'Cannot build there' };
   if (!canAfford(state, owner, def.cost)) return { ok: false, reason: 'Not enough ' + missing(state, owner, def.cost).join(' & ') };
   pay(state, owner, def.cost);
   const b = addBuilding(state, type, owner, tx, ty, false);
-  cmdBuild(state, builderIds, b.id);
-  return { ok: true, building: b };
+  if (queue) cmdQueueBuild(state, builderIds, b.id); else cmdBuild(state, builderIds, b.id);
+  // idle villagers nearby come and help
+  const [cx, cy] = centerOf(b);
+  const helpers = state.ents.filter(e => e.type === 'villager' && e.owner === owner && !e.dead && !e.task && !builderIds.includes(e.id) && Math.hypot(e.x - cx, e.y - cy) <= HELP_RADIUS);
+  if (helpers.length) cmdBuild(state, helpers.map(h => h.id), b.id);
+  return { ok: true, building: b, helpers: helpers.length };
+}
+
+// Add a foundation to the villagers' build queue: villagers busy building do it next, others start now.
+export function cmdQueueBuild(state, ids, bid) {
+  for (const u of units(state, ids)) {
+    if (u.type !== 'villager') continue;
+    if (u.task && u.task.k === 'build') (u.buildQueue || (u.buildQueue = [])).push(bid);
+    else { u.task = { k: 'build', id: bid }; u.path = null; u.buildQueue = []; }
+  }
 }
 
 export function cmdTrain(state, bid, utype) {
@@ -213,11 +227,13 @@ export function cmdCancelTrain(state, bid, i) {
 }
 
 function units(state, ids) { return ids.map(id => get(state, id)).filter(u => u && u.kind === 'u' && !u.dead); }
+// a new order replaces the build queue (cmdQueueBuild is the exception)
+function clearQueues(us) { for (const u of us) u.buildQueue = []; return us; }
 
-export function cmdStop(state, ids) { for (const u of units(state, ids)) { u.task = null; u.path = null; } }
+export function cmdStop(state, ids) { for (const u of clearQueues(units(state, ids))) { u.task = null; u.path = null; } }
 
 export function cmdMove(state, ids, x, y, attackMove = false) {
-  const us = units(state, ids);
+  const us = clearQueues(units(state, ids));
   const slots = formationSlots(state.map, x, y, us.length);
   us.sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y));
   us.forEach((u, i) => {
@@ -244,7 +260,7 @@ export function cmdGather(state, ids, tx, ty) {
   const t = state.map.res[idx(tx, ty)];
   if (!t) return;
   const res = TILE_RES[t].res;
-  for (const u of units(state, ids)) {
+  for (const u of clearQueues(units(state, ids))) {
     if (u.type !== 'villager') { cmdMove(state, [u.id], tx + 0.5, ty + 0.5); continue; }
     if (u.carry.res !== res) u.carry = { res, n: 0 };
     u.task = { k: 'gather', res, tx, ty, ph: 'go' };
@@ -290,7 +306,7 @@ export function cmdSetResow(state, fid, on) {
 export function cmdBuild(state, ids, bid) {
   for (const u of units(state, ids)) {
     if (u.type !== 'villager') continue;
-    u.task = { k: 'build', id: bid }; u.path = null;
+    u.task = { k: 'build', id: bid }; u.path = null; u.buildQueue = [];
   }
 }
 
@@ -306,6 +322,7 @@ export function cmdFarm(state, ids, fid) {
   const f = get(state, fid);
   const vs = units(state, ids).filter(u => u.type === 'villager');
   if (!f || !vs.length) return 0;
+  // (no clearQueues here: afterBuild calls this once the queue is empty anyway)
   const [cx, cy] = centerOf(f);
   const fields = state.ents.filter(e => e.type === 'farm' && e.owner === f.owner && e.done && !e.dead && (e === f || Math.hypot(centerOf(e)[0] - cx, centerOf(e)[1] - cy) < 12))
     .sort((a, b) => (a === f ? -1 : b === f ? 1 : Math.hypot(centerOf(a)[0] - cx, centerOf(a)[1] - cy) - Math.hypot(centerOf(b)[0] - cx, centerOf(b)[1] - cy)));
@@ -335,7 +352,7 @@ export function cmdDropoff(state, ids, bid) {
 }
 
 export function cmdAttack(state, ids, tid) {
-  for (const u of units(state, ids)) { u.task = { k: 'attack', id: tid }; u.path = null; }
+  for (const u of clearQueues(units(state, ids))) { u.task = { k: 'attack', id: tid }; u.path = null; }
 }
 
 // ---------- update ----------
@@ -765,9 +782,13 @@ function doRepair(state, u, t, dt) {
 
 function afterBuild(state, u, b) {
   u.task = null; u.path = null;
-  if (b && !b.dead && b.done && b.type === 'farm' && (!b.farmer || !get(state, b.farmer) || get(state, b.farmer).task?.id !== b.id)) {
-    cmdFarm(state, [u.id], b.id); return;
+  // next foundation in this villager's build queue
+  while (u.buildQueue && u.buildQueue.length) {
+    const next = get(state, u.buildQueue.shift());
+    if (next && !next.dead && !next.done) { u.task = { k: 'build', id: next.id }; return; }
   }
+  // everyone who helped build a farm starts farming (this field or a free one nearby)
+  if (b && !b.dead && b.done && b.type === 'farm') { cmdFarm(state, [u.id], b.id); if (u.task) return; }
   // help with another unfinished building nearby
   for (const e of state.ents) {
     if (e.kind === 'b' && e.owner === u.owner && !e.done && !e.dead && distToRect(u.x, u.y, rectOf(e)) < 6) { u.task = { k: 'build', id: e.id }; return; }

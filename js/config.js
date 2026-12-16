@@ -42,6 +42,7 @@ export const BUILDINGS = {
 // Order of the build menu for villagers
 export const BUILD_MENU = ['house', 'farm', 'storehouse', 'barracks', 'tower', 'towncenter'];
 
+export const HELP_RADIUS = 8;      // tiles: idle villagers this close to a new foundation come and help
 export const INTERACT = 0.6;       // tiles: how close a villager must be to gather/build/drop off
 
 export const PLAYER_COLORS = ['#2f6fdf', '#d6402f'];

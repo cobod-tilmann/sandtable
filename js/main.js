@@ -7,7 +7,7 @@ import { createRenderer } from './render.js';
 import { attachInput } from './input.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.1.6';
+const VERSION = 'v0.1.7';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { villager: '👷', swordsman: '🗡️', archer: '🏹', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼' };
@@ -185,12 +185,13 @@ function buildPanel() {
   if (sel.placing) {
     const def = BUILDINGS[sel.placing];
     return ui.setPanel({
-      icon: ICON[sel.placing], title: 'Place ' + def.name, sub: sel.ghost ? (sel.ghost.ok ? 'Tap ✓ to build here, or tap elsewhere' : 'Can\'t build here – tap another spot') : 'Tap the map where it should go',
+      icon: ICON[sel.placing], title: 'Place ' + def.name + (sel.placed ? ` (${sel.placed} placed)` : ''),
+      sub: sel.ghost ? (sel.ghost.ok ? 'Tap ✓ to build here, or tap elsewhere' : 'Can\'t build here – tap another spot') : (sel.placed ? 'Tap the map to place another, or Done' : 'Tap the map where it should go'),
       buttons: [
         { icon: '✓', label: 'Build', cls: 'ok', disabled: !(sel.ghost && sel.ghost.ok), onClick: confirmPlace },
-        { icon: '✕', label: 'Cancel', onClick: () => { sel.placing = null; sel.ghost = null; } },
+        { icon: sel.placed ? '✔︎' : '✕', label: sel.placed ? 'Done' : 'Cancel', onClick: () => { sel.placing = null; sel.ghost = null; } },
       ],
-    }, `place|${sel.placing}|${sel.ghost ? sel.ghost.tx + ',' + sel.ghost.ty + sel.ghost.ok : ''}`);
+    }, `place|${sel.placing}|${sel.placed}|${sel.ghost ? sel.ghost.tx + ',' + sel.ghost.ty + sel.ghost.ok : ''}`);
   }
   if (sel.mode) {
     const label = sel.mode === 'rally' ? 'Tap where new units should go' : 'Tap where to attack-move';
@@ -269,15 +270,20 @@ function taskText(u) {
 function startPlacing(type) {
   const def = BUILDINGS[type];
   if (!S.canAfford(state, 0, def.cost)) return ui.toast('Not enough ' + S.missing(state, 0, def.cost).join(' & '));
-  sel.placing = type; sel.ghost = null;
+  sel.placing = type; sel.ghost = null; sel.placed = 0;
 }
 
 function confirmPlace() {
   if (!sel.ghost || !sel.ghost.ok) return;
   const vills = ownUnits().filter(u => u.type === 'villager').map(u => u.id);
-  const r = S.cmdPlaceBuilding(state, 0, sel.placing, sel.ghost.tx, sel.ghost.ty, vills);
+  const r = S.cmdPlaceBuilding(state, 0, sel.placing, sel.ghost.tx, sel.ghost.ty, vills, { queue: sel.placed > 0 });
   if (!r.ok) { ui.toast(r.reason); return; }
-  sel.placing = null; sel.ghost = null;
+  sel.placed++;
+  if (r.helpers) ui.toast(`👷 ${r.helpers} idle villager${r.helpers > 1 ? 's' : ''} came to help`);
+  // stay in placement mode for the same building type while affordable
+  sel.ghost = null;
+  const def = BUILDINGS[sel.placing];
+  if (!S.canAfford(state, 0, def.cost)) { ui.toast(`Placed ${sel.placed} – not enough ${S.missing(state, 0, def.cost).join(' & ')} for more`); sel.placing = null; }
 }
 
 // ---------- events ----------
@@ -395,7 +401,7 @@ const HELP = `
 <li><b>Tap</b> a unit to select it. <b>Double-tap</b> selects all of that type on screen. <b>⬚</b> then drag = box select.</li>
 <li>With units selected, <b>tap the ground</b> to move, a <b>tree/mine/bush</b> to gather, an <b>enemy</b> to attack.</li>
 <li><b>Drag</b> to scroll, <b>pinch</b> to zoom, tap the <b>minimap</b> to jump.</li>
-<li>Villagers build: pick a building, tap the map, then ✓. Tap an unfinished building to help, or a damaged one to repair it (costs some resources).</li>
+<li>Villagers build: pick a building, tap the map, then ✓. You stay in placement mode to place more of the same (the villagers build them one after another) – tap Done when finished. Idle villagers nearby come to help; villagers who build a farm start farming it (or a free field nearby). Tap an unfinished building to help, or a damaged one to repair it (costs some resources).</li>
 <li>Tap <b>✕</b> in the bottom panel to deselect.</li>
 <li>Houses add population. Farms give food once the berries run out; when a field is empty its farmer resows it for 🪵60. Each farm has an auto-resow toggle that also applies to farms touching it; new farms placed next to a field copy its setting. Tap a fallow field with a villager to resow it by hand. Storehouses shorten walks.</li>
 <li>💤 jumps to idle villagers, ⚔️ selects your army, 🏰 your Town Center.</li>

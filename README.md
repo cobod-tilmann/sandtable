@@ -13,7 +13,7 @@ After the first launch it runs fully offline.
 - Tap a unit to select it; double-tap selects all units of that type on screen; ⬚ then drag = box select
 - With units selected: tap ground = move, tap tree/mine/bush = gather, tap enemy = attack
 - Drag to scroll, pinch to zoom, tap the minimap to jump
-- Villagers build: choose a building, tap the map, confirm with ✓
+- Villagers build: choose a building, tap the map, confirm with ✓; keep tapping + ✓ to place more of the same (built in order), Done to finish. Idle villagers within 8 tiles come to help; farm builders start farming when it's done
 - Villagers repair: select them and tap a damaged building (a full repair costs half the building's price)
 - Farms: the farmer resows an empty field for 60 wood. Each farm has an auto-resow toggle that applies to all farms touching it; new farms next to a field copy its setting
 - One farmer per field; extra villagers sent to a field take the nearest free one
@@ -45,7 +45,7 @@ Note: on iPhone the Home Screen app and Safari have separate storage, and removi
 ## Development
 
 Serve the folder locally (`python3 -m http.server`) and open `http://localhost:8000`.
-Headless AI-vs-AI smoke test: `node tools/headless.js [seed] [minutes]`. Unit crowding test: `node tools/crowd.js`. Farm/resow test: `node tools/farm.js`. Friendly AI + farm handover test: `node tools/peace.js`.
+Headless AI-vs-AI smoke test: `node tools/headless.js [seed] [minutes]`. Unit crowding test: `node tools/crowd.js`. Farm/resow test: `node tools/farm.js`. Friendly AI + farm handover test: `node tools/peace.js`. Construction test: `node tools/build.js`.
 
 **When you deploy changes, bump `CACHE` in `sw.js`**, or installed copies keep the old version.
 The app picks up the new version on the second launch after a deploy.
