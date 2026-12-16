@@ -1,15 +1,17 @@
 // Game simulation: state, entities, commands and the per-frame update.
 // No DOM access here, so it can also run headless (node) for testing.
-import { MAP_W, MAP_H, UNITS, BUILDINGS, TILE_RES, R, CARRY, FARM_RATE, START_RES, POP_MAX, INTERACT, HELP_RADIUS, RES_TYPES } from './config.js';
+import { GOALS, MAP_W, MAP_H, UNITS, BUILDINGS, TILE_RES, R, CARRY, FARM_RATE, START_RES, POP_MAX, INTERACT, HELP_RADIUS, RES_TYPES } from './config.js';
 import { generateMap, passable, idx, inBounds, TC_POS, findNearestResource } from './map.js';
 import { findPath } from './path.js';
+import { updateEconomy, computeTerritory, inTerritory, initHouse } from './economy.js';
 
-const SAVE_VERSION = 1;
+const SAVE_VERSION = 2;
 
 // ---------- state ----------
 
 // aiMode: 'aggressive' = AI attacks on its own; 'friendly' = nobody auto-attacks until the player hurts the AI.
-export function newGame(seed = (Math.random() * 1e9) | 0, { aiMode = 'aggressive' } = {}) {
+// goal: 'conquest' | 'res100' | 'res200' (see GOALS in config)
+export function newGame(seed = (Math.random() * 1e9) | 0, { aiMode = 'aggressive', goal = 'conquest' } = {}) {
   const map = generateMap(seed);
   const state = {
     version: SAVE_VERSION, seed, time: 0, nextId: 1, map,
@@ -19,7 +21,8 @@ export function newGame(seed = (Math.random() * 1e9) | 0, { aiMode = 'aggressive
     visible: new Uint8Array(MAP_W * MAP_H),
     fogT: 0, checkT: 0,
     winner: -1,
-    aiMode, provoked: false,
+    aiMode, provoked: false, goal,
+    territoryDirty: true,
     events: [], dirtyTiles: [],
     ai: null,
   };
@@ -38,7 +41,7 @@ export function newGame(seed = (Math.random() * 1e9) | 0, { aiMode = 'aggressive
 export function serialize(state) {
   const m = state.map;
   return JSON.stringify({
-    ...state, byId: undefined, events: [], dirtyTiles: [], visible: undefined,
+    ...state, byId: undefined, events: [], dirtyTiles: [], visible: undefined, territory: undefined, territoryDirty: true,
     map: { terrain: Array.from(m.terrain), res: Array.from(m.res), amt: Array.from(m.amt) },
     explored: Array.from(state.explored),
   });
@@ -46,6 +49,7 @@ export function serialize(state) {
 
 export function deserialize(json) {
   const d = JSON.parse(json);
+  if (d.version === 1) migrateV1(d);
   if (d.version !== SAVE_VERSION) throw new Error('Save version mismatch');
   const n = MAP_W * MAP_H;
   d.map = {
@@ -64,6 +68,13 @@ export function deserialize(json) {
   recountPop(d);
   updateFog(d);
   return d;
+}
+
+// v0.1 saves: add the v0.2 economy fields
+function migrateV1(d) {
+  for (const e of d.ents) if (e.type === 'house') initHouse(e);
+  d.goal = d.goal || 'conquest';
+  d.version = 2;
 }
 
 export const get = (state, id) => state.byId.get(id);
@@ -92,6 +103,8 @@ export function spawnUnit(state, type, owner, x, y) {
 export function addBuilding(state, type, owner, tx, ty, done = false) {
   const def = BUILDINGS[type];
   const b = { id: state.nextId++, kind: 'b', type, owner, tx, ty, size: def.size, hp: done ? def.hp : 1, progress: done ? 1 : 0, done, queue: [], rally: null, cd: 0 };
+  if (type === 'house') initHouse(b);
+  if (done) state.territoryDirty = true;
   if (type === 'farm') {
     b.food = def.food; b.farmer = 0; b.sow = null; b.fallow = false;
     const n = connectedFarms(state, b).find(f => f !== b);
@@ -138,7 +151,7 @@ function nearestFreeTile(map, x, y, maxR = 12) {
 
 function kill(state, e) {
   e.hp = 0; e.dead = true;
-  if (e.kind === 'b') markFootprint(state, e, false);
+  if (e.kind === 'b') { markFootprint(state, e, false); state.territoryDirty = true; }
   state.events.push({ type: 'death', kind: e.kind, owner: e.owner, x: centerOf(e)[0], y: centerOf(e)[1] });
 }
 
@@ -168,7 +181,16 @@ export function missing(state, owner, cost) {
   return Object.entries(cost).filter(([k, v]) => r[k] < v).map(([k]) => k);
 }
 
-export function canPlace(state, type, tx, ty, owner, { gap = 0, needExplored = false } = {}) {
+export function canPlace(state, type, tx, ty, owner, opts = {}) { return !placeProblem(state, type, tx, ty, owner, opts); }
+
+// null if the building can go there, otherwise 'blocked' | 'territory'
+export function placeProblem(state, type, tx, ty, owner, opts = {}) {
+  if (!canPlaceTiles(state, type, tx, ty, opts)) return 'blocked';
+  if (!inTerritory(state, type, tx, ty, owner)) return 'territory';
+  return null;
+}
+
+function canPlaceTiles(state, type, tx, ty, { gap = 0, needExplored = false } = {}) {
   const s = BUILDINGS[type].size;
   for (let y = ty - gap; y < ty + s + gap; y++) for (let x = tx - gap; x < tx + s + gap; x++) {
     if (!inBounds(x, y)) return false;
@@ -187,7 +209,8 @@ export function canPlace(state, type, tx, ty, owner, { gap = 0, needExplored = f
 // queue = true: villagers already building finish that first (used when placing several in a row)
 export function cmdPlaceBuilding(state, owner, type, tx, ty, builderIds, { queue = false } = {}) {
   const def = BUILDINGS[type];
-  if (!canPlace(state, type, tx, ty, owner, { needExplored: owner === 0 })) return { ok: false, reason: 'Cannot build there' };
+  const problem = placeProblem(state, type, tx, ty, owner, { needExplored: owner === 0 });
+  if (problem) return { ok: false, reason: problem === 'territory' ? 'Outside your territory' : 'Cannot build there' };
   if (!canAfford(state, owner, def.cost)) return { ok: false, reason: 'Not enough ' + missing(state, owner, def.cost).join(' & ') };
   pay(state, owner, def.cost);
   const b = addBuilding(state, type, owner, tx, ty, false);
@@ -366,6 +389,7 @@ export function update(state, dt) {
   }
   separate(state, dt);
   updateProjectiles(state, dt);
+  updateEconomy(state, dt);
   if (state.ents.some(e => e.dead)) {
     state.ents = state.ents.filter(e => { if (e.dead) state.byId.delete(e.id); return !e.dead; });
     recountPop(state);
@@ -377,6 +401,10 @@ export function update(state, dt) {
 }
 
 function checkWin(state) {
+  const goal = GOALS.find(g => g.id === state.goal);
+  if (goal && goal.residents && (state.players[0].residents || 0) >= goal.residents) {
+    state.winner = 0; state.events.push({ type: 'gameover', winner: 0, reason: 'residents' }); return;
+  }
   for (let p = 0; p < 2; p++) {
     const alive = state.ents.some(e => e.owner === p && !e.dead && (e.type === 'towncenter' || e.type === 'villager'));
     if (!alive) { state.winner = 1 - p; state.events.push({ type: 'gameover', winner: 1 - p }); }
@@ -751,7 +779,7 @@ function doBuild(state, u, t, dt) {
   b.progress += dt / def.buildTime;
   b.hp = Math.min(def.hp, b.hp + def.hp * dt / def.buildTime);
   if (b.progress >= 1) {
-    b.progress = 1; b.done = true;
+    b.progress = 1; b.done = true; state.territoryDirty = true;
     recountPop(state);
     state.events.push({ type: 'built', owner: b.owner, building: b.type });
     afterBuild(state, u, b);

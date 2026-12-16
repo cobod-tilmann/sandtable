@@ -5,7 +5,7 @@ function fresh() {
   s.ents = s.ents.filter(e => e.type === 'towncenter'); s.byId = new Map(s.ents.map(e => [e.id, e]));
   for (let y = 20; y < 44; y++) for (let x = 16; x < 44; x++) { s.map.res[y * 64 + x] = 0; s.map.terrain[y * 64 + x] = 0; }
   Object.assign(s.players[0].res, { food: 1000, wood: 2000, gold: 1000, stone: 1000 });
-  s.explored.fill(1);
+  s.explored.fill(1); s.noTerritory = true;
   return s;
 }
 const run = (s, sec) => { for (let t = 0; t < sec; t += 0.05) update(s, 0.05); };

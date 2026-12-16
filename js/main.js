@@ -1,5 +1,6 @@
 // Entry point: game loop, camera, selection & command handling, save/load, menus.
-import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, BUILD_MENU, TILE_RES, PLAYER_COLORS } from './config.js';
+import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, BUILD_MENU, TILE_RES, PLAYER_COLORS, HOUSE_TIERS, GOALS, RES_ICON } from './config.js';
+import { houseInfo } from './economy.js';
 import { idx } from './map.js';
 import * as S from './sim.js';
 import { aiUpdate } from './ai.js';
@@ -7,10 +8,11 @@ import { createRenderer } from './render.js';
 import { attachInput } from './input.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.1.8';
+const VERSION = 'v0.2.0';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { villager: '👷', swordsman: '🗡️', archer: '🏹', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼' };
+const NEED_ICON = { food: '🍖', bread: '🍞', cloth: '🧶', chapel: '⛪', wood: '🪵', tools: '🛠️', full: '' };
 const RES_NAME = { 1: 'Trees', 2: 'Gold mine', 3: 'Stone', 4: 'Berry bush' };
 
 const canvas = document.getElementById('game');
@@ -73,7 +75,8 @@ function onTap(sx, sy) {
   if (sel.placing) {
     const s = BUILDINGS[sel.placing].size;
     const tx = Math.floor(wx - s / 2 + 0.5), ty = Math.floor(wy - s / 2 + 0.5);
-    sel.ghost = { tx, ty, ok: S.canPlace(state, sel.placing, tx, ty, 0, { needExplored: true }) };
+    const problem = S.placeProblem(state, sel.placing, tx, ty, 0, { needExplored: true });
+    sel.ghost = { tx, ty, ok: !problem, problem };
     return;
   }
   const hit = hitTest(wx, wy);
@@ -186,7 +189,7 @@ function buildPanel() {
     const def = BUILDINGS[sel.placing];
     return ui.setPanel({
       icon: ICON[sel.placing], title: 'Place ' + def.name + (sel.placed ? ` (${sel.placed} placed)` : ''),
-      sub: sel.ghost ? (sel.ghost.ok ? 'Tap ✓ to build here, or tap elsewhere' : 'Can\'t build here – tap another spot') : (sel.placed ? 'Tap the map to place another, or Done' : 'Tap the map where it should go'),
+      sub: sel.ghost ? (sel.ghost.ok ? 'Tap ✓ to build here, or tap elsewhere' : sel.ghost.problem === 'territory' ? 'Outside your territory (dashed line) – tap inside it' : 'Can\'t build here – tap another spot') : (sel.placed ? 'Tap the map to place another, or Done' : 'Tap the map where it should go'),
       buttons: [
         { icon: '✓', label: 'Build', cls: 'ok', disabled: !(sel.ghost && sel.ghost.ok), onClick: confirmPlace },
         { icon: sel.placed ? '✔︎' : '✕', label: sel.placed ? 'Done' : 'Cancel', onClick: () => { sel.placing = null; sel.ghost = null; } },
@@ -235,17 +238,34 @@ function buildPanel() {
   const b = first, def = BUILDINGS[b.type];
   const buttons = [], queue = [];
   let sub = own ? '' : 'Enemy';
+  let note = '', title = def.name;
   if (own && !b.done) sub = `Under construction ${Math.floor(b.progress * 100)}%`;
   else if (own && b.type === 'farm') sub = b.food > 0 ? `${Math.floor(b.food)} food left`
     : b.sow != null ? `Sowing ${Math.floor(b.sow * 100)}%`
     : `Fallow – tap it with a villager to resow (${costText(def.resowCost)})`;
   else if (own && b.hp < def.hp) sub = '🔨 Damaged – select villagers and tap it to repair';
+  else if (own && b.type === 'house') {
+    const h = houseInfo(state, b);
+    title = h.tier.name;
+    sub = `${h.tier.people}: ${h.residents}/${h.cap} · taxes ${h.tax.toFixed(1)} ${RES_ICON.gold}/min`;
+    const needs = h.needs.map(n => `${NEED_ICON[n.need]}${n.ok ? '✓' : '✗'}`).join('  ');
+    let up = '';
+    if (h.next) {
+      const what = h.upBlock === 'full' ? 'house must be full' : h.upBlock ? `needs ${NEED_ICON[h.upBlock] || ''} ${h.upBlock}` : `upgrading… ${Math.ceil(20 - h.upT)}s`;
+      up = ` · Next: ${h.next.name} (${what})`;
+    }
+    note = `Needs: ${needs}${up}`;
+  }
   else if (own && def.pop) sub = `+${def.pop} population`;
   else if (own && def.dropoff) sub = 'Villagers drop off resources here';
   if (own && b.done && b.type === 'farm') {
     const on = b.resow !== false;
     buttons.push({ icon: on ? '🔁' : '⏸️', label: on ? 'Auto-resow on' : 'Auto-resow off', cls: on ? 'on' : '',
       onClick: () => { const n = S.cmdSetResow(state, b.id, !on); ui.toast(`🌾 Auto-resow ${!on ? 'on' : 'off'}${n > 1 ? ` for ${n} connected fields` : ''}`); } });
+  }
+  if (own && b.type === 'towncenter') {
+    const pl = state.players[0];
+    note = `Town: ${pl.residents || 0} residents · taxes +${(pl.taxPerMin || 0).toFixed(0)} ${RES_ICON.gold}/min` + ((pl.short || []).length ? ` · short of ${pl.short.map(n => NEED_ICON[n]).join(' ')}` : '');
   }
   if (own && b.done && def.trains) {
     for (const t of def.trains) {
@@ -256,8 +276,8 @@ function buildPanel() {
     b.queue.forEach((q, i) => queue.push({ icon: ICON[q.type], progress: q.t / UNITS[q.type].time, blocked: q.blocked, onClick: () => S.cmdCancelTrain(state, b.id, i) }));
     if (b.queue[0] && b.queue[0].blocked) sub = '⚠️ Population limit – build houses';
   }
-  return ui.setPanel({ icon: ICON[b.type], title: def.name, sub, hp: [b.hp, def.hp], buttons, queue, close: deselect },
-    `b|${b.id}|${b.resow}|${sub}|${Math.ceil(b.hp)}|${b.queue.map(q => q.type + Math.floor(q.t / UNITS[q.type].time * 20)).join(',')}|${affordSig}`);
+  return ui.setPanel({ icon: ICON[b.type], title, sub, hp: [b.hp, def.hp], buttons, queue, note, close: deselect },
+    `b|${b.id}|${b.resow}|${sub}|${note}|${Math.ceil(b.hp)}|${b.queue.map(q => q.type + Math.floor(q.t / UNITS[q.type].time * 20)).join(',')}|${affordSig}`);
 }
 
 function taskText(u) {
@@ -290,12 +310,13 @@ function confirmPlace() {
 function handleEvents() {
   for (const ev of state.events) {
     if (ev.type === 'attacked') { ui.toast('⚠️ You are under attack!', 'bad'); alert = { x: ev.x, y: ev.y, until: performance.now() + 6000 }; vibrate(80); }
+    else if (ev.type === 'houseUp' && ev.owner === 0) ui.toast(`⬆️ A house became a ${HOUSE_TIERS[ev.tier].name}`);
     else if (ev.type === 'provoked') ui.toast('⚔️ You attacked – the enemy will fight back now', 'bad');
     else if (ev.type === 'fallow' && ev.owner === 0) ui.toast(`🌾 Field empty – need ${costText(BUILDINGS.farm.resowCost)} to resow`);
     else if (ev.type === 'repairStopped' && ev.owner === 0) ui.toast('🔨 Repair stopped – not enough ' + ev.missing.join(' & '));
     else if (ev.type === 'repaired' && ev.owner === 0) ui.toast(`🔨 ${BUILDINGS[ev.building].name} repaired`);
     else if (ev.type === 'built' && ev.owner === 0) ui.toast(`${ICON[ev.building]} ${BUILDINGS[ev.building].name} finished`);
-    else if (ev.type === 'gameover') gameOver(ev.winner);
+    else if (ev.type === 'gameover') gameOver(ev.winner, ev.reason);
   }
   state.events.length = 0;
 }
@@ -404,6 +425,8 @@ const HELP = `
 <li>Villagers build: pick a building, tap the map, then ✓. You stay in placement mode to place more of the same (the villagers build them one after another) – tap Done when finished. Idle villagers nearby come to help; villagers who build a farm start farming it (or a free field nearby). Tap an unfinished building to help, or a damaged one to repair it (costs some resources).</li>
 <li>Tap <b>✕</b> in the bottom panel to deselect.</li>
 <li>Houses add population. Farms give food once the berries run out; when a field is empty its farmer resows it for 🪵60. Each farm has an auto-resow toggle that also applies to farms touching it; new farms placed next to a field copy its setting. Tap a fallow field with a villager to resow it by hand. Storehouses shorten walks.</li>
+<li><b>Territory</b>: most buildings must go inside your dashed border. Town Centers, Storehouses and Watch Towers can be built anywhere you have explored – that is how you expand.</li>
+<li><b>Residents</b> move into houses while their needs are met and pay taxes in gold. Full huts upgrade to Citizen houses once you have bread, and later to Townhouses (bread, cloth and a chapel nearby). No food → residents leave.</li>
 <li>💤 jumps to idle villagers, ⚔️ selects your army, 🏰 your Town Center.</li>
 <li>Each field holds one farmer; extra villagers sent to a field take the nearest free one.</li>
 <li>Enemy ☮️ Friendly: nobody attacks automatically until you hurt the enemy, and its army stays at most 25% bigger than yours (minimum 3). ⚔️ Aggressive: the enemy attacks after a few minutes. Switch any time in the menu. Destroy its Town Center and villagers to win.</li>
@@ -414,7 +437,7 @@ function openMenu() {
   const hasGame = !!state;
   const o = ui.showOverlay(`
     <h1>Sandtable</h1>
-    <div class="ver">${VERSION}</div>
+    <div class="ver">${VERSION}${hasGame ? ` · game time ${Math.floor(state.time / 60)}:${String(Math.floor(state.time % 60)).padStart(2, '0')}` : ''}</div>
     ${hasGame && state.winner < 0 ? '<button data-a="resume" class="primary">Resume</button>' : ''}
     ${!hasGame && hasSave() ? '<button data-a="continue" class="primary">Continue</button>' : ''}
     <button data-a="new">New game</button>
@@ -451,17 +474,31 @@ function menuAction(a) {
 const MODE_KEY = 'sandtable.aiMode';
 const modePref = () => { try { return localStorage.getItem(MODE_KEY) || 'aggressive'; } catch (e) { return 'aggressive'; } };
 const saveModePref = m => { try { localStorage.setItem(MODE_KEY, m); } catch (e) { /* ignore */ } };
+const GOAL_KEY = 'sandtable.goal';
 function chooseMode() {
-  const pref = modePref();
-  const o = ui.showOverlay(`<h2>Enemy behaviour</h2>
-    <button data-m="friendly" class="${pref === 'friendly' ? 'primary' : ''}">☮️ Friendly<br><small>Leaves you alone until you attack it</small></button>
-    <button data-m="aggressive" class="${pref === 'aggressive' ? 'primary' : ''}">⚔️ Aggressive<br><small>Attacks after a few minutes</small></button>
-    <button data-m="back" class="small">Back</button>`);
-  o.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
-    if (b.dataset.m === 'back') return openMenu();
-    saveModePref(b.dataset.m);
-    startGame(S.newGame(undefined, { aiMode: b.dataset.m }));
-  }));
+  let mode = modePref();
+  let goal = (() => { try { return localStorage.getItem(GOAL_KEY) || 'conquest'; } catch (e) { return 'conquest'; } })();
+  const render = () => {
+    const o = ui.showOverlay(`<h2>New game</h2>
+      <div class="opt-label">Enemy</div>
+      <div class="row">
+        <button data-m="friendly" class="${mode === 'friendly' ? 'primary' : ''}">☮️ Friendly<br><small>Leaves you alone until you attack</small></button>
+        <button data-m="aggressive" class="${mode === 'aggressive' ? 'primary' : ''}">⚔️ Aggressive<br><small>Attacks after a few minutes</small></button>
+      </div>
+      <div class="opt-label">Goal</div>
+      ${GOALS.map(g => `<button data-g="${g.id}" class="${goal === g.id ? 'primary' : ''}">${g.label}<br><small>${g.sub}</small></button>`).join('')}
+      <button data-a="start" class="go">Start</button>
+      <button data-a="back" class="small">Back</button>`);
+    o.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
+      if (b.dataset.m) { mode = b.dataset.m; return render(); }
+      if (b.dataset.g) { goal = b.dataset.g; return render(); }
+      if (b.dataset.a === 'back') return openMenu();
+      saveModePref(mode);
+      try { localStorage.setItem(GOAL_KEY, goal); } catch (e) { /* ignore */ }
+      startGame(S.newGame(undefined, { aiMode: mode, goal }));
+    }));
+  };
+  render();
 }
 function confirmBox() { return window.confirm('Start a new game? The current game will be lost.'); }
 
@@ -484,12 +521,15 @@ document.getElementById('file-import').addEventListener('change', async e => {
   catch (err) { ui.toast('Could not load that file'); }
 });
 
-function gameOver(winner) {
+function gameOver(winner, reason) {
   running = false;
   autosave();
+  const t = `${Math.floor(state.time / 60)}:${String(Math.floor(state.time % 60)).padStart(2, '0')}`;
+  const goal = GOALS.find(g => g.id === state.goal);
+  const text = reason === 'residents' ? `Your town reached ${goal.residents} residents.` : winner === 0 ? 'The enemy has been wiped out.' : 'Your Town Center and villagers are gone.';
   const o = ui.showOverlay(`<h1>${winner === 0 ? 'Victory!' : 'Defeat'}</h1>
-    <p>${winner === 0 ? 'The enemy has been wiped out.' : 'Your Town Center and villagers are gone.'}</p>
-    <p class="ver">Game time ${Math.floor(state.time / 60)}:${String(Math.floor(state.time % 60)).padStart(2, '0')}</p>
+    <p>${text}</p>
+    <p class="ver">Game time ${t}</p>
     <button data-a="new" class="primary">New game</button>`);
   o.querySelector('button').addEventListener('click', () => chooseMode());
 }

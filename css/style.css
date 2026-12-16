@@ -26,7 +26,7 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
   display: flex; align-items: center; gap: 4px; background: var(--bg); border-bottom: 1px solid var(--line);
   backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); z-index: 5;
 }
-.res { display: flex; align-items: center; gap: 2px; font-size: 13px; min-width: 0; flex: 1 1 0; white-space: nowrap; }
+.res { display: flex; align-items: center; gap: 1px; font-size: 12px; min-width: 0; flex: 1 1 0; white-space: nowrap; }
 .res b { font-weight: 600; font-variant-numeric: tabular-nums; }
 .res.warn b { color: #ff6b5a; }
 #clock { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; margin-left: 2px; }
@@ -111,10 +111,14 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 .card button.primary { background: #b8913f; color: #1a1408; font-weight: 600; }
 .card .row { display: flex; gap: 8px; }
 .card .row button { flex: 1; }
+.card .opt-label { text-align: left; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 1px; margin-top: 4px; }
+.card button.go { background: #2e7d32; font-weight: 600; margin-top: 6px; }
 .card button.small { font-size: 13px; padding: 10px; }
 .card button small { font-size: 12px; opacity: 0.8; font-weight: 400; }
 .help { text-align: left; padding-left: 18px; margin: 0; color: #ddd8cc; }
 .help li { margin-bottom: 8px; }
+
+@media (max-width: 440px) { #clock { display: none; } }
 
 @media (orientation: landscape) and (max-height: 500px) {
   #panel { left: auto; width: min(430px, 60%); border-left: 1px solid var(--line); border-top-left-radius: 12px; }

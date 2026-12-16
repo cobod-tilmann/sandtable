@@ -15,6 +15,9 @@ export function initUI() {
     const popEl = $('r-pop');
     popEl.querySelector('b').textContent = `${p.pop}/${p.popCap}`;
     popEl.classList.toggle('warn', extra.popBlocked || (p.pop >= p.popCap && p.popCap < 50));
+    const goal = { res100: 100, res200: 200 }[state.goal];
+    $('r-town').querySelector('b').textContent = (p.residents || 0) + (goal ? '/' + goal : '');
+    $('r-town').firstChild.textContent = state.aiMode === 'friendly' && !state.provoked ? '☮️' : '🏘️';
     const t = Math.floor(state.time);
     $('clock').textContent = (state.aiMode === 'friendly' && !state.provoked ? '☮️ ' : '') + `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
     $('idle-count').textContent = extra.idle ? extra.idle : '';

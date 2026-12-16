@@ -1,7 +1,8 @@
 // Canvas rendering: terrain (pre-baked), buildings, units, fog, overlays and minimap.
-import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, R, PLAYER_COLORS } from './config.js';
+import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, R, PLAYER_COLORS, HOUSE_TIERS } from './config.js';
 import { idx } from './map.js';
 import { isVisibleTo0, maxHp, centerOf } from './sim.js';
+import { houseInfo } from './economy.js';
 
 const hash = (x, y, k = 0) => { let h = (x * 374761393 + y * 668265263 + k * 2147483647) | 0; h = (h ^ (h >>> 13)) * 1274126177; return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
 
@@ -146,6 +147,7 @@ export function createRenderer(canvas, mini) {
     // fog (soft, via bilinear upscaling of a 1px-per-tile canvas)
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(fog, 0, 0, MAP_W, MAP_H, 0, 0, MAP_W * TILE, MAP_H * TILE);
+    drawTerritory(ctx, state, cam, vw, vh, !!ui.placing); // on top of the fog so the border stays readable
     ctx.fillStyle = '#0b0d12'; // map border
     // health bars (above fog for own and visible)
     for (const e of [...bs, ...us]) {
@@ -154,6 +156,12 @@ export function createRenderer(canvas, mini) {
       const [cx, cy] = e.kind === 'u' ? [e.x * TILE, e.y * TILE - 22] : [(e.tx + e.size / 2) * TILE, e.ty * TILE - (e.type === 'tower' ? 26 : 6)];
       const w = e.kind === 'u' ? 18 : e.size * 18;
       bar(ctx, cx - w / 2, cy, w, 3, e.hp / hp, e.owner === 0 ? '#5fd35f' : '#e0503c');
+    }
+    // house status bubbles (own houses): missing need or upgrading
+    for (const b of bs) {
+      if (b.type !== 'house' || b.owner !== 0 || !b.done) continue;
+      const icon = houseBubble(state, b);
+      if (icon) bubble(ctx, (b.tx + b.size / 2) * TILE, b.ty * TILE - 12, icon, now);
     }
     // construction progress
     for (const b of bs) if (!b.done) bar(ctx, (b.tx + b.size / 2) * TILE - b.size * 9, b.ty * TILE - 6, b.size * 18, 3, b.progress, '#f0c040');
@@ -213,6 +221,49 @@ export function createRenderer(canvas, mini) {
   }
 
   return { resize, draw, drawMinimap, rebuildTerrain, get size() { return { W, H }; } };
+}
+
+const NEED_ICON = { food: '🍖', bread: '🍞', cloth: '🧶', chapel: '⛪', wood: '🪵', tools: '🛠️' };
+function houseBubble(state, b) {
+  const miss = houseInfo(state, b).needs.find(n => !n.ok);
+  if (miss) return NEED_ICON[miss.need];
+  if (b.upT > 0) return '⬆️';
+  return null;
+}
+function bubble(c, x, y, icon, now) {
+  const bob = Math.sin(now / 300 + x) * 1.5;
+  c.fillStyle = 'rgba(255,255,255,0.92)';
+  c.beginPath(); c.arc(x, y + bob, 9, 0, Math.PI * 2); c.fill();
+  c.beginPath(); c.moveTo(x - 3, y + 7 + bob); c.lineTo(x, y + 12 + bob); c.lineTo(x + 3, y + 7 + bob); c.fill();
+  c.font = '11px -apple-system, "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  c.fillText(icon, x, y + bob + 0.5);
+}
+
+// Territory: tinted while placing a building, dashed border in the owner's colour (explored tiles only).
+function drawTerritory(c, state, cam, vw, vh, tint) {
+  const t = state.territory;
+  if (!t) return;
+  const x0 = Math.max(0, Math.floor(cam.x / TILE) - 1), x1 = Math.min(MAP_W - 1, Math.ceil((cam.x + vw) / TILE) + 1);
+  const y0 = Math.max(0, Math.floor(cam.y / TILE) - 1), y1 = Math.min(MAP_H - 1, Math.ceil((cam.y + vh) / TILE) + 1);
+  for (let p = 0; p < 2; p++) {
+    c.beginPath();
+    if (tint) c.fillStyle = p === 0 ? 'rgba(80,140,255,0.18)' : 'rgba(230,80,60,0.14)';
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const i = y * MAP_W + x;
+      if (t[i] !== p || !state.explored[i]) continue;
+      if (tint) c.fillRect(x * TILE, y * TILE, TILE, TILE);
+      const px = x * TILE, py = y * TILE;
+      if (x === 0 || t[i - 1] !== p) { c.moveTo(px, py); c.lineTo(px, py + TILE); }
+      if (x === MAP_W - 1 || t[i + 1] !== p) { c.moveTo(px + TILE, py); c.lineTo(px + TILE, py + TILE); }
+      if (y === 0 || t[i - MAP_W] !== p) { c.moveTo(px, py); c.lineTo(px + TILE, py); }
+      if (y === MAP_H - 1 || t[i + MAP_W] !== p) { c.moveTo(px, py + TILE); c.lineTo(px + TILE, py + TILE); }
+    }
+    c.strokeStyle = p === 0 ? 'rgba(90,150,255,0.95)' : 'rgba(240,80,60,0.9)';
+    c.lineWidth = 2.5; c.setLineDash([7, 5]);
+    c.stroke();
+    c.setLineDash([]);
+  }
 }
 
 // ---------- drawing helpers ----------
@@ -326,6 +377,31 @@ function drawBuilding(c, b, now) {
       c.fillStyle = '#a9a497'; c.fillRect(x + 4, y - 24, s - 8, 8);
       c.fillStyle = col; c.fillRect(x + 8, y - 34, s - 16, 10);
       c.fillStyle = '#222'; c.fillRect(x + 14, y - 8, 4, 7);
+      break;
+    }
+    case 'house': {
+      const tier = b.tier || 0;
+      if (tier === 0) {
+        // peasant hut: low wooden hut with thatched roof
+        c.fillStyle = '#9c7446'; c.fillRect(x + 8, y + s * 0.55, s - 16, s * 0.45 - 4);
+        c.fillStyle = '#c9a457'; c.beginPath(); c.moveTo(x + 4, y + s * 0.6); c.lineTo(x + s / 2, y + 12); c.lineTo(x + s - 4, y + s * 0.6); c.closePath(); c.fill();
+        c.fillStyle = '#ad8a43'; c.beginPath(); c.moveTo(x + s / 2, y + 12); c.lineTo(x + s - 4, y + s * 0.6); c.lineTo(x + s / 2, y + s * 0.6); c.closePath(); c.fill();
+        c.fillStyle = col; c.fillRect(x + s / 2 - 1, y + 8, 2, 6);
+        c.fillStyle = '#4a3420'; c.fillRect(x + s / 2 - 4, y + s - 14, 8, 10);
+      } else {
+        const stone = tier === 2;
+        const roofH = s * (stone ? 0.5 : 0.62);
+        c.fillStyle = stone ? '#d8ccb0' : '#b48a5a'; c.fillRect(x + 3, y + roofH - 4, s - 6, s - roofH);
+        c.fillStyle = shade(col, 0.9);
+        c.beginPath(); c.moveTo(x + 1, y + roofH); c.lineTo(x + s / 2, y + (stone ? -6 : 2)); c.lineTo(x + s - 1, y + roofH); c.closePath(); c.fill();
+        c.fillStyle = shade(col, 0.7);
+        c.beginPath(); c.moveTo(x + s / 2, y + (stone ? -6 : 2)); c.lineTo(x + s - 1, y + roofH); c.lineTo(x + s / 2, y + roofH); c.closePath(); c.fill();
+        c.fillStyle = '#4a3420'; c.fillRect(x + s / 2 - 4, y + s - 14, 8, 11);
+        c.fillStyle = '#f3d98a';
+        const rows = stone ? [y + roofH + 2, y + roofH + 12] : [y + roofH + 4];
+        for (const wy of rows) { c.fillRect(x + 9, wy, 6, 5); c.fillRect(x + s - 15, wy, 6, 5); }
+        if (stone) { c.fillStyle = '#8e8a80'; c.fillRect(x + s - 14, y - 2, 5, 12); } // chimney
+      }
       break;
     }
     default: {

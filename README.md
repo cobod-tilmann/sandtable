@@ -20,6 +20,13 @@ After the first launch it runs fully offline.
 - Enemy behaviour (chosen at New game, switchable in the menu): ☮️ Friendly = nobody attacks automatically until you damage the enemy, and its army stays within 25% of yours (min 3); ⚔️ Aggressive = attack waves from ~7 min
 - Deselect: ✕ in the bottom panel
 
+## Town economy (v0.2)
+
+- **Territory**: most buildings must stand inside your dashed border (Town Center radius 10, Storehouse 7). Town Centers, Storehouses and Watch Towers can be built anywhere explored.
+- **Residents** move into houses while their needs are met and pay taxes (gold). Huts (4, food) → Citizen houses (8, + bread) → Townhouses (12, + cloth + chapel). No food → residents leave.
+- **New game**: enemy Friendly/Aggressive and goal Conquest / 100 residents / 200 residents.
+- v0.1 is kept on branch `release/v0.1`.
+
 ## Saves
 
 Everything is stored on the device (`localStorage`), nothing goes to a server.
@@ -35,6 +42,7 @@ Note: on iPhone the Home Screen app and Safari have separate storage, and removi
 | `js/config.js` | All balance numbers: units, buildings, costs, rates |
 | `js/map.js` | Map generation (mirrored for fairness) and tile helpers |
 | `js/path.js` | A* pathfinding |
+| `js/economy.js` | Territory, residents, consumption, taxes, house upgrades |
 | `js/sim.js` | Game state, commands and simulation (no DOM, runs in node too) |
 | `js/ai.js` | Computer opponent |
 | `js/render.js` | Canvas drawing, fog of war, minimap |
@@ -45,7 +53,7 @@ Note: on iPhone the Home Screen app and Safari have separate storage, and removi
 ## Development
 
 Serve the folder locally (`python3 -m http.server`) and open `http://localhost:8000`.
-Headless AI-vs-AI smoke test: `node tools/headless.js [seed] [minutes]`. Unit crowding test: `node tools/crowd.js`. Farm/resow test: `node tools/farm.js`. Friendly AI + farm handover test: `node tools/peace.js`. Construction test: `node tools/build.js`. AI repair test: `node tools/airepair.js`.
+Headless AI-vs-AI smoke test: `node tools/headless.js [seed] [minutes]`. Unit crowding test: `node tools/crowd.js`. Farm/resow test: `node tools/farm.js`. Friendly AI + farm handover test: `node tools/peace.js`. Construction test: `node tools/build.js`. AI repair test: `node tools/airepair.js`. Town economy test: `node tools/town.js`.
 
 **When you deploy changes, bump `CACHE` in `sw.js`**, or installed copies keep the old version.
 The app picks up the new version on the second launch after a deploy.

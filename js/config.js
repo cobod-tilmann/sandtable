@@ -45,6 +45,31 @@ export const BUILD_MENU = ['house', 'farm', 'storehouse', 'barracks', 'tower', '
 export const HELP_RADIUS = 8;      // tiles: idle villagers this close to a new foundation come and help
 export const INTERACT = 0.6;       // tiles: how close a villager must be to gather/build/drop off
 
+// ---------- v0.2 economy (Anno style) ----------
+
+// Territory radius (tiles from the building centre). Most buildings must stand inside your territory;
+// FREE_PLACE buildings may go anywhere you have explored (that is how you expand).
+export const TERRITORY = { towncenter: 10, storehouse: 7 };
+export const FREE_PLACE = ['towncenter', 'storehouse', 'tower'];
+
+// Houses: residents live here, consume goods and pay taxes. Tier 0 = new house.
+// needs: goods taken from your stock (per resident per minute in CONSUME) or 'chapel' (service in range).
+// tax = gold per resident per minute at full satisfaction. up = cost to upgrade INTO this tier.
+export const HOUSE_TIERS = [
+  { name: 'Peasant hut',   people: 'Peasants', cap: 4,  needs: ['food'],                              tax: 2 },
+  { name: 'Citizen house', people: 'Citizens', cap: 8,  needs: ['food', 'bread'],                     tax: 3, up: { wood: 25 } },
+  { name: 'Townhouse',     people: 'Patricians', cap: 12, needs: ['food', 'bread', 'cloth', 'chapel'], tax: 4, up: { wood: 40, tools: 2 } },
+];
+export const CONSUME = { food: 1, bread: 0.5, cloth: 0.3 };   // per resident per minute
+export const GROW_TIME = 15;       // s per new resident while needs are met
+export const LEAVE_TIME = 20;      // s per resident leaving while food is short
+export const UPGRADE_TIME = 20;    // s a full house must have its next tier's needs before upgrading
+export const GOALS = [
+  { id: 'conquest', label: '⚔️ Conquest', sub: 'Destroy the enemy Town Center and villagers' },
+  { id: 'res100', label: '🏘️ 100 residents', sub: 'Grow your town to 100 residents', residents: 100 },
+  { id: 'res200', label: '🏘️ 200 residents', sub: 'A bigger city: 200 residents', residents: 200 },
+];
+
 export const PLAYER_COLORS = ['#2f6fdf', '#d6402f'];
 export const PLAYER_NAMES = ['You', 'Enemy'];
 
