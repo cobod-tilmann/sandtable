@@ -20,7 +20,7 @@ export function createRenderer(canvas, mini) {
   miniBase.width = MAP_W; miniBase.height = MAP_H;
   const mbctx = miniBase.getContext('2d');
   const miniImg = mbctx.createImageData(MAP_W, MAP_H);
-  let dpr = 1, W = 0, H = 0;
+  let dpr = 1, W = 0, H = 0, warm = null;
 
   function resize() {
     dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -42,7 +42,7 @@ export function createRenderer(canvas, mini) {
       tctx.beginPath(); const wy = py + 8 + v * 16; tctx.moveTo(px + 6, wy); tctx.quadraticCurveTo(px + 12, wy - 3, px + 18, wy); tctx.stroke();
       return;
     }
-    tctx.fillStyle = `hsl(${90 + v * 4}, 36%, ${42 + v * 2}%)`;
+    tctx.fillStyle = `hsl(${84 + v * 4}, 38%, ${43 + v * 2}%)`;
     tctx.fillRect(px, py, TILE, TILE);
     // grass tufts
     tctx.fillStyle = 'rgba(40,70,20,0.25)';
@@ -136,6 +136,15 @@ export function createRenderer(canvas, mini) {
       if (sel.has(u.id)) selRing(ctx, u.x * TILE, u.y * TILE + 2, 11, 5);
       drawUnit(ctx, u, now);
     }
+    // chimney smoke (working workshops, townhouses, town centers)
+    for (const b of bs) {
+      if (!b.done || !inView(b.tx * TILE, b.ty * TILE, 128)) continue;
+      const src = smokeSource(b);
+      if (src) smoke(ctx, src[0], src[1], now, b.id);
+    }
+    // chapel service radius while a chapel is selected or being placed
+    for (const id of sel) { const b = state.byId.get(id); if (b && b.type === 'chapel') serviceRing(ctx, b.tx + b.size / 2, b.ty + b.size / 2, BUILDINGS.chapel.service); }
+    if (ui.placing === 'chapel' && ui.ghost) serviceRing(ctx, ui.ghost.tx + 1, ui.ghost.ty + 1, BUILDINGS.chapel.service);
     // carts
     for (const c of state.carts || []) {
       if (c.owner !== 0 && !state.visible[Math.floor(c.y) * MAP_W + Math.floor(c.x)]) continue;
@@ -195,6 +204,10 @@ export function createRenderer(canvas, mini) {
       ctx.beginPath(); ctx.ellipse(ui.marker.x * TILE, ui.marker.y * TILE, 10 * (1 - k * 0.5), 5 * (1 - k * 0.5), 0, 0, Math.PI * 2); ctx.stroke();
       ctx.globalAlpha = 1;
     }
+    // warm late-afternoon light
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (!warm || warm.h !== H) { warm = ctx.createLinearGradient(0, 0, 0, H); warm.addColorStop(0, 'rgba(255,200,120,0.10)'); warm.addColorStop(1, 'rgba(255,170,90,0.04)'); warm.h = H; }
+    ctx.fillStyle = warm; ctx.fillRect(0, 0, W, H);
     // box selection (screen space)
     if (ui.box) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -236,6 +249,26 @@ function houseBubble(state, b) {
   if (miss) return NEED_ICON[miss.need];
   if (b.upT > 0) return '⬆️';
   return null;
+}
+function smokeSource(b) {
+  const x = b.tx * TILE, y = b.ty * TILE, s = b.size * TILE;
+  if (b.type === 'bakery' && b.status === 'working') return [x + s - 12.5, y + 4];
+  if (b.type === 'toolmaker' && b.status === 'working') return [x + s / 2, y + 8];
+  if (b.type === 'house' && b.tier === 2) return [x + s - 11.5, y - 4];
+  if (b.type === 'towncenter') return [x + s * 0.25, y + s * 0.35];
+  return null;
+}
+function smoke(c, x, y, now, seed) {
+  for (let k = 0; k < 4; k++) {
+    const ph = ((now / 2600) + k / 4 + (seed % 7) / 7) % 1;
+    c.fillStyle = `rgba(220,220,225,${0.45 * (1 - ph)})`;
+    circle(c, x + Math.sin(ph * 4 + seed) * 3 + ph * 6, y - ph * 26, 2.5 + ph * 5);
+  }
+}
+function serviceRing(c, cx, cy, r) {
+  c.strokeStyle = 'rgba(255,230,150,0.8)'; c.lineWidth = 2; c.setLineDash([4, 4]);
+  c.beginPath(); c.arc(cx * TILE, cy * TILE, r * TILE, 0, Math.PI * 2); c.stroke(); c.setLineDash([]);
+  c.fillStyle = 'rgba(255,230,150,0.07)'; c.fill();
 }
 function prodBubble(b) {
   return { noworker: '👷', nostore: '📦', full: '⏸️', noinput: b.missing && RES_ICON[b.missing[0]] }[b.status] || null;
@@ -438,6 +471,38 @@ function drawBuilding(c, b, now) {
       c.fillStyle = '#8e8a80'; c.fillRect(x + s - 16, y + 6, 7, s * 0.3);
       c.fillStyle = b.status === 'working' ? '#ffb347' : '#3a2a18'; c.beginPath(); c.arc(x + 18, y + s - 10, 6, Math.PI, 0); c.fill(); c.fillRect(x + 12, y + s - 10, 12, 4);
       c.fillStyle = '#4a3420'; c.fillRect(x + s - 22, y + s - 15, 8, 11);
+      break;
+    }
+    case 'sheepfarm': {
+      c.fillStyle = '#8fb35a'; c.fillRect(x + 2, y + 2, s - 4, s - 4);
+      c.strokeStyle = '#8a6a3c'; c.lineWidth = 2; c.strokeRect(x + 3, y + 3, s - 6, s - 6);
+      c.fillStyle = shade(col, 0.85); c.fillRect(x + 4, y + 4, 16, 10); c.fillStyle = '#8a6a3c'; c.fillRect(x + 4, y + 14, 16, 5); // shed
+      for (let k = 0; k < 3; k++) {
+        const t = now / 1500 + k * 2.1 + b.id;
+        const sx = x + 22 + Math.sin(t) * 10 + k * 6 - 6, sy = y + 30 + Math.cos(t * 0.7) * 8 + (k % 2) * 8;
+        c.fillStyle = '#f4f1e8'; ellipse(c, sx, sy, 5, 3.5); c.fillStyle = '#333'; circle(c, sx + 4.5, sy - 1, 1.6);
+      }
+      break;
+    }
+    case 'weaver': {
+      c.fillStyle = '#c4a77c'; c.fillRect(x + 4, y + s * 0.42, s - 8, s * 0.58 - 4);
+      c.fillStyle = shade(col, 0.85); c.beginPath(); c.moveTo(x + 2, y + s * 0.45); c.lineTo(x + s / 2, y + 8); c.lineTo(x + s - 2, y + s * 0.45); c.closePath(); c.fill();
+      // cloth banners drying
+      const sway = b.status === 'working' ? Math.sin(now / 300) * 1.5 : 0;
+      c.fillStyle = '#c0504d'; c.fillRect(x + 8 + sway, y + s * 0.5, 5, 10);
+      c.fillStyle = '#4f81bd'; c.fillRect(x + 15 + sway, y + s * 0.5, 5, 12);
+      c.fillStyle = '#e8d36a'; c.fillRect(x + 22 + sway, y + s * 0.5, 5, 9);
+      c.fillStyle = '#4a3420'; c.fillRect(x + s - 20, y + s - 15, 8, 11);
+      break;
+    }
+    case 'chapel': {
+      c.fillStyle = '#ece6da'; c.fillRect(x + 6, y + s * 0.45, s - 12, s * 0.55 - 4);
+      c.fillStyle = shade(col, 0.8); c.beginPath(); c.moveTo(x + 3, y + s * 0.48); c.lineTo(x + s / 2, y + 14); c.lineTo(x + s - 3, y + s * 0.48); c.closePath(); c.fill();
+      c.fillStyle = '#ece6da'; c.fillRect(x + s / 2 - 5, y - 6, 10, 22);                       // bell tower
+      c.fillStyle = shade(col, 0.7); c.beginPath(); c.moveTo(x + s / 2 - 7, y - 4); c.lineTo(x + s / 2, y - 18); c.lineTo(x + s / 2 + 7, y - 4); c.fill();
+      c.fillStyle = '#c9a23a'; circle(c, x + s / 2, y + 4, 2.5);                                 // bell
+      c.fillStyle = '#6aa0d8'; c.fillRect(x + 12, y + s - 18, 5, 8); c.fillRect(x + s - 17, y + s - 18, 5, 8);
+      c.fillStyle = '#4a3420'; c.beginPath(); c.arc(x + s / 2, y + s - 9, 4, Math.PI, 0); c.fill(); c.fillRect(x + s / 2 - 4, y + s - 9, 8, 6);
       break;
     }
     case 'toolmaker': {

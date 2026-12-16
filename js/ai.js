@@ -62,8 +62,11 @@ function think(state, p, ai) {
   else if (has('barracks').some(b => b.done) && !has('tower').length && res.stone >= 100 && res.wood >= 25) build(state, p, 'tower', [base[0] - 5, base[1] + 5], vills, 0);
   // production chains once the basics stand: tools first (army), then bread (house upgrades)
   else if (vills.length >= 14 && has('barracks').length && !building.length) {
-    for (const t of ['toolmaker', 'mill', 'bakery']) {
-      if (has(t).length) continue;
+    // tools first (army), then bread (citizens); cloth + chapel once citizens live here (townhouses)
+    const citizens = bs.some(b => b.type === 'house' && b.tier >= 1);
+    const plan = [['toolmaker', 1], ['mill', 1], ['bakery', 1], ...(citizens ? [['chapel', 1], ['mill', 2], ['bakery', 2], ['sheepfarm', 2], ['weaver', 1]] : [])];
+    for (const [t, n] of plan) {
+      if (has(t).length >= n) continue;
       if (canAfford(state, p, BUILDINGS[t].cost)) build(state, p, t, base, vills, 4);
       break;
     }
@@ -89,7 +92,8 @@ function think(state, p, ai) {
   if (has('mill').some(b => b.done)) {
     const farms = has('farm').filter(f => f.done);
     const wheat = farms.filter(f => f.crop === 'wheat').length;
-    if (wheat < Math.max(1, Math.floor(farms.length / 3)) && farms.length >= 2) { const f = farms.find(x => x.crop !== 'wheat'); if (f) cmdSetCrop(state, f.id, 'wheat'); }
+    const mills = has('mill').filter(b => b.done).length;
+    if (wheat < Math.max(2 * mills, Math.floor(farms.length / 3)) && farms.length > wheat + 1) { const f = farms.find(x => x.crop !== 'wheat'); if (f) cmdSetCrop(state, f.id, 'wheat'); }
   }
 
   // --- economy: give idle villagers work ---
@@ -212,7 +216,17 @@ function assignFood(state, p, v, base, bs, res) {
 }
 
 function build(state, p, type, near, vills, minR) {
-  const spot = findSpot(state, p, type, near, 1, minR);
+  let spot = findSpot(state, p, type, near, 1, minR);
+  if (!spot && type !== 'storehouse') {
+    // territory is full: expand with a Storehouse towards the middle of the map, then try again later
+    const stores = state.ents.filter(e => e.type === 'storehouse' && e.owner === p && !e.dead).length;
+    if (stores >= 4 || !canAfford(state, p, BUILDINGS.storehouse.cost)) return;
+    const k = 7 + stores * 4, dir = p === 0 ? [1, -1] : [-1, 1], side = stores % 2 ? [1, 0] : [0, 1];
+    const at = [near[0] + dir[0] * k * (side[0] ? 1 : 0.6), near[1] + dir[1] * k * (side[1] ? 1 : 0.6)];
+    type = 'storehouse';
+    spot = findSpot(state, p, type, at, 1, 0);
+    if (!spot) return;
+  }
   if (!spot) return;
   // nearest villager that is not already building
   const cand = vills.filter(v => !v.task || v.task.k === 'gather');

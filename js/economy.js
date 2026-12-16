@@ -1,6 +1,6 @@
 // Anno-style economy: territory, residents in houses, consumption, taxes, house upgrades.
 // Runs inside sim.update(); no DOM access.
-import { MAP_W, MAP_H, BUILDINGS, TERRITORY, FREE_PLACE, HOUSE_TIERS, CONSUME, GROW_TIME, LEAVE_TIME, UPGRADE_TIME, PROD_BUFFER, CART_SPEED, CART_RANGE } from './config.js';
+import { MAP_W, MAP_H, BUILDINGS, TERRITORY, TERRITORY_DEFAULT, FREE_PLACE, HOUSE_TIERS, CONSUME, GROW_TIME, LEAVE_TIME, UPGRADE_TIME, PROD_BUFFER, CART_SPEED, CART_RANGE } from './config.js';
 import { findPath } from './path.js';
 
 const N = MAP_W * MAP_H;
@@ -11,9 +11,9 @@ const N = MAP_W * MAP_H;
 export function computeTerritory(state) {
   const t = state.territory || (state.territory = new Int8Array(N));
   t.fill(-1);
-  const claimers = state.ents.filter(e => e.kind === 'b' && !e.dead && e.done && TERRITORY[e.type]).sort((a, b) => a.id - b.id);
+  const claimers = state.ents.filter(e => e.kind === 'b' && !e.dead && e.done).sort((a, b) => a.id - b.id);
   for (const b of claimers) {
-    const r = TERRITORY[b.type];
+    const r = TERRITORY[b.type] ?? TERRITORY_DEFAULT;
     const cx = b.tx + b.size / 2, cy = b.ty + b.size / 2;
     const x0 = Math.max(0, Math.floor(cx - r)), x1 = Math.min(MAP_W - 1, Math.floor(cx + r));
     const y0 = Math.max(0, Math.floor(cy - r)), y1 = Math.min(MAP_H - 1, Math.floor(cy + r));

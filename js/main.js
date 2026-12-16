@@ -8,10 +8,10 @@ import { createRenderer } from './render.js';
 import { attachInput } from './input.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.2.1';
+const VERSION = 'v0.2.2';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
-const ICON = { villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️' };
+const ICON = { villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
 const NEED_ICON = { food: '🍖', bread: '🍞', cloth: '🧶', chapel: '⛪', wood: '🪵', tools: '🛠️', full: '' };
 const RES_NAME = { 1: 'Trees', 2: 'Gold mine', 3: 'Stone', 4: 'Berry bush', 5: 'Iron deposit' };
 
@@ -279,6 +279,11 @@ function buildPanel() {
       S.cmdWork(state, [cand[0].id], b.id); ui.toast('👷 A villager is on the way');
     } });
   }
+  if (own && b.type === 'chapel' && b.done) {
+    const served = state.ents.filter(e => e.type === 'house' && e.owner === 0 && Math.hypot(e.tx + 1 - b.tx - 1, e.ty + 1 - b.ty - 1) <= def.service).length;
+    sub = `Serves ${served} house${served === 1 ? '' : 's'} within ${def.service} tiles`;
+    note = 'Townhouses need a chapel nearby (circle).';
+  }
   if (own && b.type === 'towncenter') {
     const pl = state.players[0];
     note = `Town: ${pl.residents || 0} residents · taxes +${(pl.taxPerMin || 0).toFixed(0)} ${RES_ICON.gold}/min` + ((pl.short || []).length ? ` · short of ${pl.short.map(n => NEED_ICON[n]).join(' ')}` : '');
@@ -441,10 +446,11 @@ const HELP = `
 <li>Villagers build: pick a building, tap the map, then ✓. You stay in placement mode to place more of the same (the villagers build them one after another) – tap Done when finished. Idle villagers nearby come to help; villagers who build a farm start farming it (or a free field nearby). Tap an unfinished building to help, or a damaged one to repair it (costs some resources).</li>
 <li>Tap <b>✕</b> in the bottom panel to deselect.</li>
 <li>Houses add population. Farms give food once the berries run out; when a field is empty its farmer resows it for 🪵60. Each farm has an auto-resow toggle that also applies to farms touching it; new farms placed next to a field copy its setting. Tap a fallow field with a villager to resow it by hand. Storehouses shorten walks.</li>
-<li><b>Territory</b>: most buildings must go inside your dashed border. Town Centers, Storehouses and Watch Towers can be built anywhere you have explored – that is how you expand.</li>
+<li><b>Territory</b>: most buildings must go inside your dashed border. Every finished building claims some land around it (Town Center 10, Storehouse 7, Chapel 5, Tower 4, others 3, fields 2), so the town grows as you build. Town Centers, Storehouses and Watch Towers can be built anywhere you have explored for bigger jumps.</li>
 <li><b>Residents</b> move into houses while their needs are met and pay taxes in gold. Full huts upgrade to Citizen houses once you have bread, and later to Townhouses (bread, cloth and a chapel nearby). No food → residents leave.</li>
 <li><b>Production</b>: fields can grow 🍖 food or 🌾 wheat (button in the field's panel). Mill: wheat → flour, Bakery: flour → bread, Toolmaker: iron + wood → tools. Each needs one worker (tap it with a villager) and a Storehouse or Town Center within 16 tiles; carts bring the goods there.</li>
 <li>Men-at-Arms and Crossbowmen need 🛠️ tools.</li>
+<li><b>Townhouses</b>: Citizen houses upgrade when you have 🧶 cloth (Sheep Farm → Weaver), a ⛪ Chapel within 10 tiles, plus 40 wood and 2 tools. Patricians pay the most taxes.</li>
 <li>💤 jumps to idle villagers, ⚔️ selects your army, 🏰 your Town Center.</li>
 <li>Each field holds one farmer; extra villagers sent to a field take the nearest free one.</li>
 <li>Enemy ☮️ Friendly: nobody attacks automatically until you hurt the enemy, and its army stays at most 25% bigger than yours (minimum 3). ⚔️ Aggressive: the enemy attacks after a few minutes. Switch any time in the menu. Destroy its Town Center and villagers to win.</li>

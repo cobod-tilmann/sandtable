@@ -31,7 +31,7 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 .res.warn b { color: #ff6b5a; }
 #clock { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; margin-left: 2px; }
 #btn-menu { font-size: 20px; padding: 2px 8px; }
-#goods { flex-basis: 100%; display: flex; gap: 12px; font-size: 11px; color: var(--muted); padding-top: 1px; }
+#goods { flex-basis: 100%; display: flex; gap: 10px; font-size: 11px; color: var(--muted); padding-top: 1px; }
 #goods span { display: flex; align-items: center; gap: 2px; }
 #goods b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 

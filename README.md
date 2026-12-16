@@ -22,9 +22,10 @@ After the first launch it runs fully offline.
 
 ## Town economy (v0.2)
 
-- **Territory**: most buildings must stand inside your dashed border (Town Center radius 10, Storehouse 7). Town Centers, Storehouses and Watch Towers can be built anywhere explored.
+- **Territory**: most buildings must stand inside your dashed border. Every finished building claims land around it (Town Center 10, Storehouse 7, Chapel 5, Tower 4, others 3, fields 2). Town Centers, Storehouses and Watch Towers can be built anywhere explored.
 - **Residents** move into houses while their needs are met and pay taxes (gold). Huts (4, food) → Citizen houses (8, + bread) → Townhouses (12, + cloth + chapel). No food → residents leave.
 - **Production chains**: fields grow food or wheat; Mill (wheat → flour), Bakery (flour → bread), Toolmaker (iron + wood → tools). One worker each, carts bring output to a Storehouse/Town Center within 16 tiles. Men-at-Arms and Crossbowmen need tools.
+- **Townhouses**: Sheep Farm (wool) → Weaver (cloth); a Chapel serves houses within 10 tiles. Citizen houses become Townhouses with cloth, a chapel nearby, 40 wood and 2 tools.
 - **New game**: enemy Friendly/Aggressive and goal Conquest / 100 residents / 200 residents.
 - v0.1 is kept on branch `release/v0.1`.
 

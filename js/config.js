@@ -20,8 +20,8 @@ export const TILE_RES = {
 export const FARM_RATE = 0.45;
 
 // Goods made in production chains (shown in the second row of the top bar)
-export const GOODS = ['wheat', 'flour', 'bread', 'iron', 'tools'];
-export const START_RES = { food: 200, wood: 200, gold: 100, stone: 100, wheat: 0, flour: 0, bread: 0, iron: 0, tools: 0 };
+export const GOODS = ['wheat', 'flour', 'bread', 'iron', 'tools', 'wool', 'cloth'];
+export const START_RES = { food: 200, wood: 200, gold: 100, stone: 100, wheat: 0, flour: 0, bread: 0, iron: 0, tools: 0, wool: 0, cloth: 0 };
 
 // speed in tiles/second, range in tiles, cooldown in seconds, time = train seconds
 export const UNITS = {
@@ -44,21 +44,26 @@ export const BUILDINGS = {
   // production: one worker (villager); takes inputs from stock, a cart brings the output to the nearest Storehouse/Town Center
   mill:       { name: 'Mill',        size: 2, hp: 400, sight: 3, cost: { wood: 100, stone: 20 }, buildTime: 25, armor: 2, prod: { in: { wheat: 2 }, out: { flour: 1 }, time: 10 } },
   bakery:     { name: 'Bakery',      size: 2, hp: 400, sight: 3, cost: { wood: 80, stone: 30 },  buildTime: 25, armor: 2, prod: { in: { flour: 1 }, out: { bread: 2 }, time: 10 } },
+  sheepfarm:  { name: 'Sheep Farm',  short: 'Sheep', size: 2, hp: 300, sight: 3, cost: { wood: 80 }, buildTime: 20, armor: 1, prod: { in: {}, out: { wool: 1 }, time: 12 } },
+  weaver:     { name: 'Weaver',      size: 2, hp: 400, sight: 3, cost: { wood: 100, stone: 30 }, buildTime: 25, armor: 2, prod: { in: { wool: 2 }, out: { cloth: 1 }, time: 12 } },
+  chapel:     { name: 'Chapel',      size: 2, hp: 600, sight: 4, cost: { wood: 120, stone: 80 }, buildTime: 40, armor: 3, service: 10 },
   toolmaker:  { name: 'Toolmaker',   short: 'Tools', size: 2, hp: 400, sight: 3, cost: { wood: 100, stone: 50 }, buildTime: 30, armor: 2, prod: { in: { iron: 2, wood: 1 }, out: { tools: 1 }, time: 15 } },
   tower:      { name: 'Watch Tower', short: 'Tower', size: 1, hp: 500,  sight: 8, cost: { wood: 25, stone: 100 }, buildTime: 30, attack: 6, range: 7, cooldown: 2, armor: 3 },
 };
 
 // Order of the build menu for villagers
-export const BUILD_MENU = ['house', 'farm', 'storehouse', 'mill', 'bakery', 'toolmaker', 'barracks', 'tower', 'towncenter'];
+export const BUILD_MENU = ['house', 'farm', 'storehouse', 'mill', 'bakery', 'sheepfarm', 'weaver', 'chapel', 'toolmaker', 'barracks', 'tower', 'towncenter'];
 
 export const HELP_RADIUS = 8;      // tiles: idle villagers this close to a new foundation come and help
 export const INTERACT = 0.6;       // tiles: how close a villager must be to gather/build/drop off
 
 // ---------- v0.2 economy (Anno style) ----------
 
-// Territory radius (tiles from the building centre). Most buildings must stand inside your territory;
-// FREE_PLACE buildings may go anywhere you have explored (that is how you expand).
-export const TERRITORY = { towncenter: 10, storehouse: 7 };
+// Territory radius (tiles from the building centre) claimed by each finished building, so the town
+// grows as you build. Most buildings must stand inside your territory; FREE_PLACE buildings may go
+// anywhere you have explored (big jumps). Buildings not listed claim TERRITORY_DEFAULT.
+export const TERRITORY = { towncenter: 10, storehouse: 7, chapel: 5, tower: 4, farm: 2 };
+export const TERRITORY_DEFAULT = 3;
 export const FREE_PLACE = ['towncenter', 'storehouse', 'tower'];
 
 // Houses: residents live here, consume goods and pay taxes. Tier 0 = new house.
