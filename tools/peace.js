@@ -1,6 +1,6 @@
 // Friendly AI test: no attacks for 15 min while unprovoked; attacking provokes it. Also tests farm handover.
 import { newGame, update, cmdFarm, addBuilding, spawnUnit, cmdAttack, activeFarmer } from '../js/sim.js';
-import { aiUpdate } from '../js/ai.js';
+import { aiUpdate, armyCap } from '../js/ai.js';
 const s = newGame(3, { aiMode: 'friendly' });
 let hurt = 0;
 for (let t = 0; t < 15 * 60; t += 0.05) {
@@ -11,6 +11,11 @@ for (let t = 0; t < 15 * 60; t += 0.05) {
   if (after < before - 0.01) hurt++;
 }
 const army = s.ents.filter(e => e.owner === 1 && (e.type === 'swordsman' || e.type === 'archer'));
+console.log('peaceful AI army with player army 0:', army.length, '(cap', armyCap(s, 1) + ')');
+for (let k = 0; k < 8; k++) spawnUnit(s, 'swordsman', 0, 12 + k * 0.5, 50);
+for (let t = 0; t < 5 * 60; t += 0.05) { aiUpdate(s, 1, 0.05); update(s, 0.05); }
+const army2 = s.ents.filter(e => e.owner === 1 && (e.type === 'swordsman' || e.type === 'archer'));
+console.log('after player has 8 swordsmen, 5 more min: AI army', army2.length, '(cap', armyCap(s, 1) + ')');
 console.log('friendly 15 min: player damaged in', hurt, 'frames | AI army', army.length, '| provoked', s.provoked);
 // provoke: spawn our swordsman next to an AI villager and attack it
 const v = s.ents.find(e => e.owner === 1 && e.type === 'villager');

@@ -17,7 +17,7 @@ After the first launch it runs fully offline.
 - Villagers repair: select them and tap a damaged building (a full repair costs half the building's price)
 - Farms: the farmer resows an empty field for 60 wood. Each farm has an auto-resow toggle that applies to all farms touching it; new farms next to a field copy its setting
 - One farmer per field; extra villagers sent to a field take the nearest free one
-- Enemy behaviour (chosen at New game, switchable in the menu): ☮️ Friendly = nobody attacks automatically until you damage the enemy; ⚔️ Aggressive = attack waves from ~7 min
+- Enemy behaviour (chosen at New game, switchable in the menu): ☮️ Friendly = nobody attacks automatically until you damage the enemy, and its army stays within 25% of yours (min 3); ⚔️ Aggressive = attack waves from ~7 min
 - Deselect: ✕ in the bottom panel
 
 ## Saves

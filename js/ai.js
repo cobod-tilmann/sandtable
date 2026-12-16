@@ -4,6 +4,22 @@ import { TC_POS, findNearestResource } from './map.js';
 import { atPeace, cmdTrain, cmdPlaceBuilding, cmdGather, cmdFarm, cmdMove, canPlace, canAfford, centerOf, distToRect, rectOf } from './sim.js';
 
 const SHARE = { food: 0.5, wood: 0.32, gold: 0.18 };
+const ARMY_MAX = 30;
+// Friendly mode, before the player attacks: the AI keeps its army at most this much
+// bigger than the player's (military units, queued ones included), with a small minimum for defence.
+const PEACE_ARMY_RATIO = 1.25;
+const PEACE_ARMY_MIN = 3;
+
+export function armyCap(state, p) {
+  if (!atPeace(state)) return ARMY_MAX;
+  let theirs = 0;
+  for (const e of state.ents) {
+    if (e.owner === p || e.dead) continue;
+    if (e.kind === 'u' && UNITS[e.type].military) theirs++;
+    else if (e.kind === 'b') theirs += e.queue.filter(q => UNITS[q.type].military).length;
+  }
+  return Math.min(ARMY_MAX, Math.max(PEACE_ARMY_MIN, Math.ceil(theirs * PEACE_ARMY_RATIO)));
+}
 
 export function aiUpdate(state, p, dt) {
   const ai = state.ai || (state.ai = { t: 0, nextAttack: 420, wave: 4, attacking: false, mil: 0 });
@@ -63,8 +79,11 @@ function think(state, p, ai) {
 
   // --- military ---
   const barracks = has('barracks').filter(b => b.done);
+  const cap = armyCap(state, p);
+  let inTraining = barracks.reduce((n, b) => n + b.queue.length, 0);
   for (const b of barracks) {
-    if (b.queue.length >= 2 || army.length >= 30 || me.pop >= me.popCap) continue;
+    if (b.queue.length >= 2 || army.length + inTraining >= cap || me.pop >= me.popCap) continue;
+    inTraining++;
     const type = ai.mil++ % 3 === 2 ? 'archer' : 'swordsman';
     if (canAfford(state, p, UNITS[type].cost)) cmdTrain(state, b.id, type);
   }
