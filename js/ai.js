@@ -5,10 +5,13 @@ import { atPeace, cmdRepair, cmdTrain, cmdPlaceBuilding, cmdGather, cmdFarm, cmd
 
 const SHARE = { food: 0.5, wood: 0.32, gold: 0.18 };
 const ARMY_MAX = 30;
-// Each time a building gets damaged (after being at full health) the AI rolls once whether it
-// will repair it. The roll is kept until the building is fully repaired again.
+// AI repairs:
+// - No enemy units near the building for REPAIR_CALM_TIME seconds -> always repair.
+// - Enemies nearby -> repair anyway only if a roll (REPAIR_CHANCE) says so. The roll is made once when
+//   the building gets damaged and kept until it is fully repaired; the next damage rolls again.
 export const REPAIR_CHANCE = 1 / 3;
-const REPAIR_SAFE_RADIUS = 8;   // don't send villagers while enemy units are this close
+export const REPAIR_CALM_TIME = 30;  // seconds without enemies nearby
+const THREAT_RADIUS = 8;             // tiles around the building centre
 const MAX_REPAIRS = 2;          // buildings repaired at the same time
 // Friendly mode, before the player attacks: the AI keeps its army at most this much
 // bigger than the player's (military units, queued ones included), with a small minimum for defence.
@@ -127,14 +130,23 @@ function think(state, p, ai) {
 
 function repairs(state, p, bs, vills) {
   const damaged = bs.filter(b => b.done && b.type !== 'farm' && b.hp < BUILDINGS[b.type].hp);
-  for (const b of damaged) if (b.repairRoll == null) b.repairRoll = Math.random() < REPAIR_CHANCE;
-  const repairing = id => vills.some(v => v.task && v.task.k === 'repair' && v.task.id === id);
-  let active = damaged.filter(b => repairing(b.id)).length;
+  const repairers = id => vills.filter(v => v.task && v.task.k === 'repair' && v.task.id === id);
+  let active = damaged.filter(b => repairers(b.id).length).length;
   for (const b of damaged) {
-    if (active >= MAX_REPAIRS) break;
-    if (!b.repairRoll || repairing(b.id)) continue;
     const [cx, cy] = centerOf(b);
-    if (state.ents.some(e => e.owner !== p && !e.dead && e.kind === 'u' && Math.hypot(e.x - cx, e.y - cy) < REPAIR_SAFE_RADIUS)) continue;
+    const threat = state.ents.some(e => e.owner !== p && !e.dead && e.kind === 'u' && Math.hypot(e.x - cx, e.y - cy) < THREAT_RADIUS);
+    if (b.repairRoll == null) { b.repairRoll = Math.random() < REPAIR_CHANCE; b.lastThreat = state.time; }
+    if (threat) b.lastThreat = state.time;
+    const calm = state.time - (b.lastThreat ?? -Infinity) >= REPAIR_CALM_TIME;
+    const allowed = calm || (threat && b.repairRoll);
+    const current = repairers(b.id);
+    if (!allowed) {
+      // enemies showed up and this building didn't roll a brave repair: call the villagers off
+      for (const v of current) { v.task = null; v.path = null; }
+      if (current.length) active--;
+      continue;
+    }
+    if (current.length || active >= MAX_REPAIRS) continue;
     // need at least a fifth of the building's price on hand
     const cost = BUILDINGS[b.type].cost, need = {};
     for (const [k, v] of Object.entries(cost)) need[k] = v * 0.2;
