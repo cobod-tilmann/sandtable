@@ -78,7 +78,11 @@ export function spawnUnit(state, type, owner, x, y) {
 export function addBuilding(state, type, owner, tx, ty, done = false) {
   const def = BUILDINGS[type];
   const b = { id: state.nextId++, kind: 'b', type, owner, tx, ty, size: def.size, hp: done ? def.hp : 1, progress: done ? 1 : 0, done, queue: [], rally: null, cd: 0 };
-  if (type === 'farm') { b.food = def.food; b.farmer = 0; }
+  if (type === 'farm') {
+    b.food = def.food; b.farmer = 0; b.sow = null; b.fallow = false;
+    const n = connectedFarms(state, b).find(f => f !== b);
+    b.resow = n ? n.resow !== false : true;
+  }
   state.ents.push(b); state.byId.set(b.id, b);
   markFootprint(state, b, true);
   // push units out of the footprint
@@ -243,6 +247,32 @@ export function cmdRepair(state, ids, bid) {
   }
 }
 
+// Farms whose footprints share an edge form one field group (flood fill from 'farm').
+export function connectedFarms(state, farm) {
+  const group = [farm], seen = new Set([farm.id]);
+  for (let i = 0; i < group.length; i++) {
+    const a = group[i];
+    for (const b of state.ents) {
+      if (b.type !== 'farm' || b.dead || b.owner !== farm.owner || seen.has(b.id)) continue;
+      const touchX = a.tx <= b.tx + b.size && b.tx <= a.tx + a.size;
+      const touchY = a.ty <= b.ty + b.size && b.ty <= a.ty + a.size;
+      const overlapX = a.tx < b.tx + b.size && b.tx < a.tx + a.size;
+      const overlapY = a.ty < b.ty + b.size && b.ty < a.ty + a.size;
+      if ((touchX && overlapY) || (touchY && overlapX)) { seen.add(b.id); group.push(b); } // edge contact, not just a corner
+    }
+  }
+  return group;
+}
+
+// Toggle auto-resow for a farm and every farm touching it.
+export function cmdSetResow(state, fid, on) {
+  const f = get(state, fid);
+  if (!f || f.type !== 'farm') return 0;
+  const group = connectedFarms(state, f);
+  for (const g of group) g.resow = on;
+  return group.length;
+}
+
 export function cmdBuild(state, ids, bid) {
   for (const u of units(state, ids)) {
     if (u.type !== 'villager') continue;
@@ -257,7 +287,7 @@ export function cmdFarm(state, ids, fid) {
   const u = vs[0];
   if (u.carry.res !== 'food') u.carry = { res: 'food', n: 0 };
   f.farmer = u.id;
-  u.task = { k: 'farm', id: fid, ph: 'go' }; u.path = null;
+  u.task = { k: 'farm', id: fid, ph: 'go', sowOrder: f.food <= 0 }; u.path = null;
   if (vs.length > 1) cmdMove(state, vs.slice(1).map(v => v.id), f.tx + 1, f.ty + 1);
 }
 
@@ -616,7 +646,7 @@ function doFarm(state, u, t, dt) {
   f.farmer = u.id;
   if (t.ph === 'drop') {
     const r = goDrop(state, u, t, dt);
-    if (r === 'done') { t.ph = 'go'; u.path = null; }
+    if (r === 'done') { if (t.thenIdle) u.task = null; else { t.ph = 'go'; u.path = null; } }
     else if (r === 'none') u.task = null;
     return;
   }
@@ -625,10 +655,34 @@ function doFarm(state, u, t, dt) {
     if (r === 'arrived') t.ph = 'work'; else if (r === 'fail') u.task = null;
     return;
   }
+  // Empty field: the farmer resows it (costs wood), or gives up if there is no wood.
+  if (f.food <= 0) {
+    const def = BUILDINGS.farm;
+    if (f.sow == null) {
+      if (f.resow === false && !t.sowOrder) {
+        // auto-resow is off for this field: leave it fallow
+        f.fallow = true;
+        if (u.carry.n > 0) { t.ph = 'drop'; t.thenIdle = true; u.path = null; } else u.task = null;
+        return;
+      }
+      if (!canAfford(state, f.owner, def.resowCost)) {
+        if (!f.fallow) state.events.push({ type: 'fallow', owner: f.owner });
+        f.fallow = true;
+        if (u.carry.n > 0) { t.ph = 'drop'; t.thenIdle = true; u.path = null; } else u.task = null;
+        return;
+      }
+      pay(state, f.owner, def.resowCost);
+      f.sow = 0; f.fallow = false;
+    }
+    u.working = true;
+    f.sow += dt / def.sowTime;
+    if (f.sow >= 1) { f.food = def.food; f.sow = null; t.sowOrder = false; }
+    return;
+  }
   u.working = true;
   u.acc += FARM_RATE * dt;
   while (u.acc >= 1 && f.food > 0 && u.carry.n < CARRY) { u.acc -= 1; f.food--; u.carry.n++; }
-  if (f.food <= 0) { kill(state, f); t.ph = 'drop'; u.path = null; return; }
+  if (f.food <= 0) { f.food = 0; return; } // resow next frame, keep what we carry
   if (u.carry.n >= CARRY) { t.ph = 'drop'; u.path = null; }
 }
 

@@ -104,7 +104,7 @@ function enemyTarget(state, p) {
 function assignFood(state, p, v, base, bs, res) {
   const berry = findNearestResource(state.map, base[0], base[1], 'food', 14);
   if (berry) { cmdGather(state, [v.id], berry.tx, berry.ty); return true; }
-  const free = bs.find(b => b.type === 'farm' && b.done && (!b.farmer || !state.byId.get(b.farmer) || state.byId.get(b.farmer).task?.id !== b.id));
+  const free = bs.find(b => b.type === 'farm' && b.done && (b.food > 0 || res.wood >= 60) && (!b.farmer || !state.byId.get(b.farmer) || state.byId.get(b.farmer).task?.id !== b.id));
   if (free) { cmdFarm(state, [v.id], free.id); return true; }
   if (res.wood >= 60 && bs.filter(b => b.type === 'farm' && !b.done).length < 2) {
     const spot = findSpot(state, p, 'farm', base, 0, 3);

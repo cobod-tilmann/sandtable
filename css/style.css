@@ -83,6 +83,7 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 .cmd:active { background: rgba(255,255,255,0.2); }
 .cmd.disabled { opacity: 0.4; }
 .cmd.ok { background: #2e7d32; }
+.cmd.on { background: rgba(120, 190, 90, 0.35); }
 .cmd-icon { font-size: 20px; }
 .cmd-label { font-size: 10px; line-height: 1.1; text-align: center; margin-top: 1px; }
 .cmd-cost { font-size: 9px; color: var(--sand); white-space: nowrap; }

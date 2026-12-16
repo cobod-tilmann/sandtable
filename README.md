@@ -15,6 +15,7 @@ After the first launch it runs fully offline.
 - Drag to scroll, pinch to zoom, tap the minimap to jump
 - Villagers build: choose a building, tap the map, confirm with ✓
 - Villagers repair: select them and tap a damaged building (a full repair costs half the building's price)
+- Farms: the farmer resows an empty field for 60 wood. Each farm has an auto-resow toggle that applies to all farms touching it; new farms next to a field copy its setting
 - Deselect: ✕ in the bottom panel
 
 ## Saves
@@ -42,7 +43,7 @@ Note: on iPhone the Home Screen app and Safari have separate storage, and removi
 ## Development
 
 Serve the folder locally (`python3 -m http.server`) and open `http://localhost:8000`.
-Headless AI-vs-AI smoke test: `node tools/headless.js [seed] [minutes]`. Unit crowding test: `node tools/crowd.js`.
+Headless AI-vs-AI smoke test: `node tools/headless.js [seed] [minutes]`. Unit crowding test: `node tools/crowd.js`. Farm/resow test: `node tools/farm.js`.
 
 **When you deploy changes, bump `CACHE` in `sw.js`**, or installed copies keep the old version.
 The app picks up the new version on the second launch after a deploy.

@@ -306,9 +306,18 @@ function drawBuilding(c, b, now) {
   switch (b.type) {
     case 'farm': {
       c.fillStyle = '#8a6a3c'; c.fillRect(x + 2, y + 2, s - 4, s - 4);
-      const ripe = b.food !== undefined ? b.food / def.food : 1;
-      c.strokeStyle = `hsl(${70 - (1 - ripe) * 30}, 55%, ${42}%)`; c.lineWidth = 3;
-      for (let k = 0; k < 6; k++) { c.beginPath(); c.moveTo(x + 6, y + 8 + k * 9); c.lineTo(x + s - 6, y + 8 + k * 9); c.stroke(); }
+      const empty = b.food !== undefined && b.food <= 0;
+      if (empty && b.sow == null) {
+        // fallow: bare soil furrows
+        c.fillStyle = '#6f5432'; c.fillRect(x + 2, y + 2, s - 4, s - 4);
+        c.strokeStyle = 'rgba(0,0,0,0.18)'; c.lineWidth = 2;
+        for (let k = 0; k < 6; k++) { c.beginPath(); c.moveTo(x + 6, y + 8 + k * 9); c.lineTo(x + s - 6, y + 8 + k * 9); c.stroke(); }
+      } else {
+        const ripe = b.food !== undefined ? b.food / def.food : 1;
+        const len = empty ? b.sow : 1; // sowing: rows grow across the field
+        c.strokeStyle = empty ? 'hsl(100, 45%, 40%)' : `hsl(${70 - (1 - ripe) * 30}, 55%, ${42}%)`; c.lineWidth = empty ? 2 : 3;
+        for (let k = 0; k < 6; k++) { c.beginPath(); c.moveTo(x + 6, y + 8 + k * 9); c.lineTo(x + 6 + (s - 12) * len, y + 8 + k * 9); c.stroke(); }
+      }
       c.strokeStyle = shade(col, 0.8); c.lineWidth = 1.5; c.strokeRect(x + 2, y + 2, s - 4, s - 4);
       break;
     }

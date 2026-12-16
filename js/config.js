@@ -33,7 +33,7 @@ const ALL = ['food', 'wood', 'gold', 'stone'];
 export const BUILDINGS = {
   towncenter: { name: 'Town Center', short: 'Town Ctr', size: 3, hp: 1200, sight: 8, cost: { wood: 275, stone: 100 }, buildTime: 60, pop: 5, dropoff: ALL, trains: ['villager'], attack: 5, range: 6, cooldown: 2, armor: 3 },
   house:      { name: 'House',       size: 2, hp: 300,  sight: 3, cost: { wood: 30 }, buildTime: 15, pop: 5, armor: 2 },
-  farm:       { name: 'Farm',        size: 2, hp: 100,  sight: 2, cost: { wood: 60 }, buildTime: 10, walkable: true, food: 300, armor: 0 },
+  farm:       { name: 'Farm',        size: 2, hp: 100,  sight: 2, cost: { wood: 60 }, buildTime: 10, walkable: true, food: 300, armor: 0, resowCost: { wood: 60 }, sowTime: 5 },
   storehouse: { name: 'Storehouse', short: 'Store',  size: 2, hp: 400,  sight: 4, cost: { wood: 100 }, buildTime: 20, dropoff: ALL, armor: 2 },
   barracks:   { name: 'Barracks',    size: 3, hp: 800,  sight: 5, cost: { wood: 150 }, buildTime: 30, trains: ['swordsman', 'archer'], armor: 2 },
   tower:      { name: 'Watch Tower', short: 'Tower', size: 1, hp: 500,  sight: 8, cost: { wood: 25, stone: 100 }, buildTime: 30, attack: 6, range: 7, cooldown: 2, armor: 3 },

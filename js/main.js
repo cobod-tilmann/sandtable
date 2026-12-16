@@ -7,7 +7,7 @@ import { createRenderer } from './render.js';
 import { attachInput } from './input.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.1.3';
+const VERSION = 'v0.1.4';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { villager: '👷', swordsman: '🗡️', archer: '🏹', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼' };
@@ -235,10 +235,17 @@ function buildPanel() {
   const buttons = [], queue = [];
   let sub = own ? '' : 'Enemy';
   if (own && !b.done) sub = `Under construction ${Math.floor(b.progress * 100)}%`;
-  else if (own && b.type === 'farm') sub = `${Math.floor(b.food)} food left`;
+  else if (own && b.type === 'farm') sub = b.food > 0 ? `${Math.floor(b.food)} food left`
+    : b.sow != null ? `Sowing ${Math.floor(b.sow * 100)}%`
+    : `Fallow – tap it with a villager to resow (${costText(def.resowCost)})`;
   else if (own && b.hp < def.hp) sub = '🔨 Damaged – select villagers and tap it to repair';
   else if (own && def.pop) sub = `+${def.pop} population`;
   else if (own && def.dropoff) sub = 'Villagers drop off resources here';
+  if (own && b.done && b.type === 'farm') {
+    const on = b.resow !== false;
+    buttons.push({ icon: on ? '🔁' : '⏸️', label: on ? 'Auto-resow on' : 'Auto-resow off', cls: on ? 'on' : '',
+      onClick: () => { const n = S.cmdSetResow(state, b.id, !on); ui.toast(`🌾 Auto-resow ${!on ? 'on' : 'off'}${n > 1 ? ` for ${n} connected fields` : ''}`); } });
+  }
   if (own && b.done && def.trains) {
     for (const t of def.trains) {
       const u = UNITS[t];
@@ -249,12 +256,13 @@ function buildPanel() {
     if (b.queue[0] && b.queue[0].blocked) sub = '⚠️ Population limit – build houses';
   }
   return ui.setPanel({ icon: ICON[b.type], title: def.name, sub, hp: [b.hp, def.hp], buttons, queue, close: deselect },
-    `b|${b.id}|${sub}|${Math.ceil(b.hp)}|${b.queue.map(q => q.type + Math.floor(q.t / UNITS[q.type].time * 20)).join(',')}|${affordSig}`);
+    `b|${b.id}|${b.resow}|${sub}|${Math.ceil(b.hp)}|${b.queue.map(q => q.type + Math.floor(q.t / UNITS[q.type].time * 20)).join(',')}|${affordSig}`);
 }
 
 function taskText(u) {
   const t = u.task;
   if (!t) return 'Idle';
+  if (t.k === 'farm') { const f = state.byId.get(t.id); if (f && f.food <= 0 && t.ph === 'work') return 'Sowing the field'; }
   return { move: 'Moving', amove: 'Attack-moving', attack: 'Attacking', gather: `Gathering ${t.res}`, farm: 'Farming', build: 'Building', repair: 'Repairing', drop: 'Dropping off' }[t.k] || '';
 }
 
@@ -276,6 +284,7 @@ function confirmPlace() {
 function handleEvents() {
   for (const ev of state.events) {
     if (ev.type === 'attacked') { ui.toast('⚠️ You are under attack!', 'bad'); alert = { x: ev.x, y: ev.y, until: performance.now() + 6000 }; vibrate(80); }
+    else if (ev.type === 'fallow' && ev.owner === 0) ui.toast(`🌾 Field empty – need ${costText(BUILDINGS.farm.resowCost)} to resow`);
     else if (ev.type === 'repairStopped' && ev.owner === 0) ui.toast('🔨 Repair stopped – not enough ' + ev.missing.join(' & '));
     else if (ev.type === 'repaired' && ev.owner === 0) ui.toast(`🔨 ${BUILDINGS[ev.building].name} repaired`);
     else if (ev.type === 'built' && ev.owner === 0) ui.toast(`${ICON[ev.building]} ${BUILDINGS[ev.building].name} finished`);
@@ -387,7 +396,7 @@ const HELP = `
 <li><b>Drag</b> to scroll, <b>pinch</b> to zoom, tap the <b>minimap</b> to jump.</li>
 <li>Villagers build: pick a building, tap the map, then ✓. Tap an unfinished building to help, or a damaged one to repair it (costs some resources).</li>
 <li>Tap <b>✕</b> in the bottom panel to deselect.</li>
-<li>Houses add population. Farms give food once the berries run out. Storehouses shorten walks.</li>
+<li>Houses add population. Farms give food once the berries run out; when a field is empty its farmer resows it for 🪵60. Each farm has an auto-resow toggle that also applies to farms touching it; new farms placed next to a field copy its setting. Tap a fallow field with a villager to resow it by hand. Storehouses shorten walks.</li>
 <li>💤 jumps to idle villagers, ⚔️ selects your army, 🏰 your Town Center.</li>
 <li>The enemy attacks after a few minutes. Destroy its Town Center and villagers to win.</li>
 </ul>`;
