@@ -8,7 +8,8 @@ const SAVE_VERSION = 1;
 
 // ---------- state ----------
 
-export function newGame(seed = (Math.random() * 1e9) | 0) {
+// aiMode: 'aggressive' = AI attacks on its own; 'friendly' = nobody auto-attacks until the player hurts the AI.
+export function newGame(seed = (Math.random() * 1e9) | 0, { aiMode = 'aggressive' } = {}) {
   const map = generateMap(seed);
   const state = {
     version: SAVE_VERSION, seed, time: 0, nextId: 1, map,
@@ -18,6 +19,7 @@ export function newGame(seed = (Math.random() * 1e9) | 0) {
     visible: new Uint8Array(MAP_W * MAP_H),
     fogT: 0, checkT: 0,
     winner: -1,
+    aiMode, provoked: false,
     events: [], dirtyTiles: [],
     ai: null,
   };
@@ -65,6 +67,18 @@ export function deserialize(json) {
 }
 
 export const get = (state, id) => state.byId.get(id);
+
+// True while a 'friendly' AI has not been attacked yet: no automatic targeting on either side.
+export const atPeace = state => state.aiMode === 'friendly' && !state.provoked;
+
+export function setAiMode(state, mode) {
+  state.aiMode = mode;
+  if (mode === 'friendly') {
+    state.provoked = false;
+    // call back AI units that are out attacking
+    for (const e of state.ents) if (e.owner === 1 && e.kind === 'u' && e.task && (e.task.k === 'amove' || e.task.k === 'attack')) { e.task = null; e.path = null; }
+  }
+}
 
 // ---------- entities ----------
 
@@ -280,15 +294,37 @@ export function cmdBuild(state, ids, bid) {
   }
 }
 
+// The villager currently working a field (or heading to it), if any.
+export function activeFarmer(state, f) {
+  const o = f.farmer && get(state, f.farmer);
+  return o && !o.dead && o.task && o.task.k === 'farm' && o.task.id === f.id ? o : null;
+}
+
+// One farmer per field. Villagers sent to an occupied field take the nearest free field instead
+// (within 12 tiles); if there is none they wait next to the field. Returns how many got no field.
 export function cmdFarm(state, ids, fid) {
   const f = get(state, fid);
   const vs = units(state, ids).filter(u => u.type === 'villager');
-  if (!f || !vs.length) return;
-  const u = vs[0];
-  if (u.carry.res !== 'food') u.carry = { res: 'food', n: 0 };
-  f.farmer = u.id;
-  u.task = { k: 'farm', id: fid, ph: 'go', sowOrder: f.food <= 0 }; u.path = null;
-  if (vs.length > 1) cmdMove(state, vs.slice(1).map(v => v.id), f.tx + 1, f.ty + 1);
+  if (!f || !vs.length) return 0;
+  const [cx, cy] = centerOf(f);
+  const fields = state.ents.filter(e => e.type === 'farm' && e.owner === f.owner && e.done && !e.dead && (e === f || Math.hypot(centerOf(e)[0] - cx, centerOf(e)[1] - cy) < 12))
+    .sort((a, b) => (a === f ? -1 : b === f ? 1 : Math.hypot(centerOf(a)[0] - cx, centerOf(a)[1] - cy) - Math.hypot(centerOf(b)[0] - cx, centerOf(b)[1] - cy)));
+  // the current farmer of the tapped field keeps it
+  vs.sort((a, b) => (activeFarmer(state, f) === b) - (activeFarmer(state, f) === a));
+  const taken = new Set();
+  const waiting = [];
+  for (const u of vs) {
+    // free = nobody working it, or this villager already is (tasks are reassigned as we go, so a
+    // selected villager that moves to another field frees its old one for the next in line)
+    const field = fields.find(x => !taken.has(x.id) && (!activeFarmer(state, x) || activeFarmer(state, x) === u));
+    if (!field) { waiting.push(u); continue; }
+    taken.add(field.id);
+    if (u.carry.res !== 'food') u.carry = { res: 'food', n: 0 };
+    field.farmer = u.id;
+    u.task = { k: 'farm', id: field.id, ph: 'go', sowOrder: field.food <= 0 }; u.path = null;
+  }
+  if (waiting.length) cmdMove(state, waiting.map(v => v.id), cx, cy + f.size / 2 + 0.6);
+  return waiting.length;
 }
 
 export function cmdDropoff(state, ids, bid) {
@@ -452,7 +488,7 @@ function updateUnit(state, u, dt) {
       u.scan -= dt;
       if (u.scan <= 0) {
         u.scan = 0.4;
-        const enemy = findEnemy(state, u, def.sight, true);
+        const enemy = u.owner === 1 && atPeace(state) ? null : findEnemy(state, u, def.sight, true);
         if (enemy) { u.task = { k: 'attack', id: enemy.id, resume: t }; u.path = null; break; }
       }
       const r = approach(state, u, { x: Math.floor(t.x), y: Math.floor(t.y), w: 1, h: 1 }, 0.3, dt);
@@ -476,7 +512,7 @@ function updateUnit(state, u, dt) {
 }
 
 function idleBehaviour(state, u, dt) {
-  if (!UNITS[u.type].military) return;
+  if (!UNITS[u.type].military || atPeace(state)) return;
   u.scan -= dt;
   if (u.scan > 0) return;
   u.scan = 0.5;
@@ -555,6 +591,7 @@ function damage(state, target, amount, attacker) {
   const def = target.kind === 'u' ? UNITS[target.type] : BUILDINGS[target.type];
   target.hp -= Math.max(1, amount - (def.armor || 0));
   target.hitT = 0.15;
+  if (target.owner === 1 && attacker.owner === 0 && atPeace(state)) { state.provoked = true; state.events.push({ type: 'provoked' }); }
   if (target.owner === 0 && attacker.owner === 1 && state.time - state.players[0].lastAlert > 20) {
     state.players[0].lastAlert = state.time;
     const [x, y] = centerOf(target);
@@ -742,7 +779,7 @@ function afterBuild(state, u, b) {
 function updateBuilding(state, b, dt) {
   if (!b.done) return;
   const def = BUILDINGS[b.type];
-  if (def.attack) {
+  if (def.attack && !atPeace(state)) {
     b.cd -= dt;
     if (b.cd <= 0) {
       const [cx, cy] = centerOf(b);

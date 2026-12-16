@@ -1,7 +1,7 @@
 // Simple scripted computer opponent. Uses the same commands as the player.
 import { UNITS, BUILDINGS, POP_MAX } from './config.js';
 import { TC_POS, findNearestResource } from './map.js';
-import { cmdTrain, cmdPlaceBuilding, cmdGather, cmdFarm, cmdMove, canPlace, canAfford, centerOf, distToRect, rectOf } from './sim.js';
+import { atPeace, cmdTrain, cmdPlaceBuilding, cmdGather, cmdFarm, cmdMove, canPlace, canAfford, centerOf, distToRect, rectOf } from './sim.js';
 
 const SHARE = { food: 0.5, wood: 0.32, gold: 0.18 };
 
@@ -70,14 +70,16 @@ function think(state, p, ai) {
   }
 
   // --- defence: enemies near base ---
-  const threat = state.ents.find(e => e.owner !== p && !e.dead && e.kind === 'u' && Math.hypot(e.x - base[0], e.y - base[1]) < 14);
+  const threat = !atPeace(state) && state.ents.find(e => e.owner !== p && !e.dead && e.kind === 'u' && Math.hypot(e.x - base[0], e.y - base[1]) < 14);
   if (threat) {
     const idle = army.filter(a => !a.task || a.task.k === 'move');
     if (idle.length) cmdMove(state, idle.map(a => a.id), threat.x, threat.y, true);
   }
 
   // --- attack waves ---
-  if (state.time >= ai.nextAttack && army.length >= ai.wave) {
+  if (atPeace(state)) {
+    // friendly and not attacked yet: keep the army at home
+  } else if (state.time >= ai.nextAttack && army.length >= ai.wave) {
     const target = enemyTarget(state, p);
     if (target) {
       const [x, y] = centerOf(target);

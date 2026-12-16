@@ -16,7 +16,7 @@ export function initUI() {
     popEl.querySelector('b').textContent = `${p.pop}/${p.popCap}`;
     popEl.classList.toggle('warn', extra.popBlocked || (p.pop >= p.popCap && p.popCap < 50));
     const t = Math.floor(state.time);
-    $('clock').textContent = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+    $('clock').textContent = (state.aiMode === 'friendly' && !state.provoked ? '☮️ ' : '') + `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
     $('idle-count').textContent = extra.idle ? extra.idle : '';
     $('btn-idle').classList.toggle('dim', !extra.idle);
   }

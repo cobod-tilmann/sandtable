@@ -7,7 +7,7 @@ import { createRenderer } from './render.js';
 import { attachInput } from './input.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.1.4';
+const VERSION = 'v0.1.5';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { villager: '👷', swordsman: '🗡️', archer: '🏹', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼' };
@@ -104,7 +104,7 @@ function onTap(sx, sy) {
       if (b.owner !== 0) { S.cmdAttack(state, ids, b.id); marker(wx, wy, '#ff5a4a'); return; }
       if (vills.length && !b.done) { S.cmdBuild(state, vills.map(v => v.id), b.id); marker(wx, wy, '#f0c040'); return; }
       if (vills.length && b.type !== 'farm' && b.hp < BUILDINGS[b.type].hp) { S.cmdRepair(state, vills.map(v => v.id), b.id); marker(wx, wy, '#f0c040'); return; }
-      if (vills.length && b.type === 'farm') { S.cmdFarm(state, vills.map(v => v.id), b.id); marker(wx, wy, '#f0c040'); return; }
+      if (vills.length && b.type === 'farm') { const w = S.cmdFarm(state, vills.map(v => v.id), b.id); if (w) ui.toast(`🌾 No free field for ${w} villager${w > 1 ? 's' : ''} – one farmer per field`); marker(wx, wy, '#f0c040'); return; }
       if (vills.length && BUILDINGS[b.type].dropoff && vills.some(v => v.carry.n > 0)) { S.cmdDropoff(state, vills.map(v => v.id), b.id); marker(wx, wy, '#f0c040'); return; }
       select([b.id]); return;
     }
@@ -284,6 +284,7 @@ function confirmPlace() {
 function handleEvents() {
   for (const ev of state.events) {
     if (ev.type === 'attacked') { ui.toast('⚠️ You are under attack!', 'bad'); alert = { x: ev.x, y: ev.y, until: performance.now() + 6000 }; vibrate(80); }
+    else if (ev.type === 'provoked') ui.toast('⚔️ You attacked – the enemy will fight back now', 'bad');
     else if (ev.type === 'fallow' && ev.owner === 0) ui.toast(`🌾 Field empty – need ${costText(BUILDINGS.farm.resowCost)} to resow`);
     else if (ev.type === 'repairStopped' && ev.owner === 0) ui.toast('🔨 Repair stopped – not enough ' + ev.missing.join(' & '));
     else if (ev.type === 'repaired' && ev.owner === 0) ui.toast(`🔨 ${BUILDINGS[ev.building].name} repaired`);
@@ -398,7 +399,8 @@ const HELP = `
 <li>Tap <b>✕</b> in the bottom panel to deselect.</li>
 <li>Houses add population. Farms give food once the berries run out; when a field is empty its farmer resows it for 🪵60. Each farm has an auto-resow toggle that also applies to farms touching it; new farms placed next to a field copy its setting. Tap a fallow field with a villager to resow it by hand. Storehouses shorten walks.</li>
 <li>💤 jumps to idle villagers, ⚔️ selects your army, 🏰 your Town Center.</li>
-<li>The enemy attacks after a few minutes. Destroy its Town Center and villagers to win.</li>
+<li>Each field holds one farmer; extra villagers sent to a field take the nearest free one.</li>
+<li>Enemy ☮️ Friendly: nobody attacks automatically until you hurt the enemy. ⚔️ Aggressive: the enemy attacks after a few minutes. Switch any time in the menu. Destroy its Town Center and villagers to win.</li>
 </ul>`;
 
 function openMenu() {
@@ -411,6 +413,7 @@ function openMenu() {
     ${!hasGame && hasSave() ? '<button data-a="continue" class="primary">Continue</button>' : ''}
     <button data-a="new">New game</button>
     ${hasGame ? `<button data-a="speed">Speed: ${speed}×</button>` : ''}
+    ${hasGame && state.winner < 0 ? `<button data-a="aimode">Enemy: ${state.aiMode === 'friendly' ? (state.provoked ? '☮️ Friendly (provoked – fighting back)' : '☮️ Friendly') : '⚔️ Aggressive'}</button>` : ''}
     <button data-a="help">How to play</button>
     <div class="row">
       ${hasGame ? '<button data-a="export" class="small">Export save</button>' : ''}
@@ -424,7 +427,12 @@ function menuAction(a) {
   else if (a === 'continue') { const s = loadAutosave(); if (s) startGame(s); else startGame(S.newGame()); }
   else if (a === 'new') {
     if (state && state.winner < 0 && !confirmBox()) return;
-    startGame(S.newGame());
+    chooseMode();
+  }
+  else if (a === 'aimode') {
+    S.setAiMode(state, state.aiMode === 'friendly' ? 'aggressive' : 'friendly');
+    saveModePref(state.aiMode);
+    openMenu();
   }
   else if (a === 'speed') { speed = speed === 1 ? 1.5 : speed === 1.5 ? 2 : 1; openMenu(); }
   else if (a === 'help') {
@@ -433,6 +441,21 @@ function menuAction(a) {
   }
   else if (a === 'export') exportSave();
   else if (a === 'import') document.getElementById('file-import').click();
+}
+const MODE_KEY = 'sandtable.aiMode';
+const modePref = () => { try { return localStorage.getItem(MODE_KEY) || 'aggressive'; } catch (e) { return 'aggressive'; } };
+const saveModePref = m => { try { localStorage.setItem(MODE_KEY, m); } catch (e) { /* ignore */ } };
+function chooseMode() {
+  const pref = modePref();
+  const o = ui.showOverlay(`<h2>Enemy behaviour</h2>
+    <button data-m="friendly" class="${pref === 'friendly' ? 'primary' : ''}">☮️ Friendly<br><small>Leaves you alone until you attack it</small></button>
+    <button data-m="aggressive" class="${pref === 'aggressive' ? 'primary' : ''}">⚔️ Aggressive<br><small>Attacks after a few minutes</small></button>
+    <button data-m="back" class="small">Back</button>`);
+  o.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
+    if (b.dataset.m === 'back') return openMenu();
+    saveModePref(b.dataset.m);
+    startGame(S.newGame(undefined, { aiMode: b.dataset.m }));
+  }));
 }
 function confirmBox() { return window.confirm('Start a new game? The current game will be lost.'); }
 
@@ -462,7 +485,7 @@ function gameOver(winner) {
     <p>${winner === 0 ? 'The enemy has been wiped out.' : 'Your Town Center and villagers are gone.'}</p>
     <p class="ver">Game time ${Math.floor(state.time / 60)}:${String(Math.floor(state.time % 60)).padStart(2, '0')}</p>
     <button data-a="new" class="primary">New game</button>`);
-  o.querySelector('button').addEventListener('click', () => startGame(S.newGame()));
+  o.querySelector('button').addEventListener('click', () => chooseMode());
 }
 
 // ---------- boot ----------
