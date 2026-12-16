@@ -777,7 +777,7 @@ function doRepair(state, u, t, dt) {
   pay(state, b.owner, cost);
   u.working = true;
   b.hp += hp;
-  if (b.hp >= def.hp) { b.hp = def.hp; u.task = null; state.events.push({ type: 'repaired', owner: b.owner, building: b.type }); }
+  if (b.hp >= def.hp) { b.hp = def.hp; b.repairRoll = null; u.task = null; state.events.push({ type: 'repaired', owner: b.owner, building: b.type }); }
 }
 
 function afterBuild(state, u, b) {
