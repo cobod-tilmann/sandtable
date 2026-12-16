@@ -8,7 +8,7 @@ import { createRenderer } from './render.js';
 import { attachInput } from './input.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.2.2';
+const VERSION = 'v0.2.3';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
@@ -569,9 +569,24 @@ attachInput(canvas, {
 openMenu();
 requestAnimationFrame(frame);
 
-if ('serviceWorker' in navigator && location.protocol === 'https:') {
-  navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW registration failed', e));
+// Offline support + automatic updates: check for a new version on start and whenever the app comes
+// back to the foreground; when the new service worker takes over, save and reload once.
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+    reg.update().catch(() => {});
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+  }).catch(e => console.warn('SW registration failed', e));
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloading) return;
+    reloading = true;
+    autosave();
+    try { sessionStorage.setItem('sandtable.updated', '1'); } catch (e) { /* ignore */ }
+    location.reload();
+  });
 }
+try { if (sessionStorage.getItem('sandtable.updated')) { sessionStorage.removeItem('sandtable.updated'); ui.toast(`Updated to ${VERSION} – tap Continue to resume`); } } catch (e) { /* ignore */ }
 
 // for debugging in the console
 window.sandtable = { get state() { return state; }, cam, sel, S };

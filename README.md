@@ -57,5 +57,4 @@ Note: on iPhone the Home Screen app and Safari have separate storage, and removi
 Serve the folder locally (`python3 -m http.server`) and open `http://localhost:8000`.
 Headless AI-vs-AI smoke test: `node tools/headless.js [seed] [minutes]`. Unit crowding test: `node tools/crowd.js`. Farm/resow test: `node tools/farm.js`. Friendly AI + farm handover test: `node tools/peace.js`. Construction test: `node tools/build.js`. AI repair test: `node tools/airepair.js`. Town economy test: `node tools/town.js`. Production chain test: `node tools/chain.js`.
 
-**When you deploy changes, bump `CACHE` in `sw.js`**, or installed copies keep the old version.
-The app picks up the new version on the second launch after a deploy.
+**When you deploy changes, bump `CACHE` in `sw.js`** (and `VERSION` in `js/main.js`). Installed copies check for a new version on start and whenever they come back to the foreground, then save and reload by themselves.

@@ -1,6 +1,6 @@
 // Service worker: caches the whole game so it runs offline.
 // Bump CACHE when you deploy a new version.
-const CACHE = 'sandtable-v0.2.2';
+const CACHE = 'sandtable-v0.2.3';
 const FILES = [
   './', 'index.html', 'manifest.webmanifest', 'css/style.css',
   'js/main.js', 'js/config.js', 'js/economy.js', 'js/map.js', 'js/path.js', 'js/sim.js', 'js/ai.js', 'js/render.js', 'js/input.js', 'js/ui.js',
@@ -8,7 +8,8 @@ const FILES = [
 ];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
+  // cache: 'reload' bypasses the browser's HTTP cache so a new version never mixes with old files
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
