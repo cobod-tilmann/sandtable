@@ -1,8 +1,9 @@
 // Canvas rendering: terrain (pre-baked), buildings, units, fog, overlays and minimap.
-import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, R, PLAYER_COLORS, HOUSE_TIERS, RES_ICON } from './config.js';
+import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, R, PLAYER_COLORS, HOUSE_TIERS, RES_ICON, ROAD } from './config.js';
+const BUILD_ROAD_TIME = ROAD.time;
 import { idx } from './map.js';
 import { wearLevel } from './roads.js';
-import { isVisibleTo0, maxHp, centerOf, jobOf } from './sim.js';
+import { isVisibleTo0, maxHp, centerOf, jobOf, demolishTime } from './sim.js';
 import { houseInfo, supplierCandidates, linkedSuppliers, routesOf, outputOf, inputsOf, nearestStore } from './economy.js';
 
 const hash = (x, y, k = 0) => { let h = (x * 374761393 + y * 668265263 + k * 2147483647) | 0; h = (h ^ (h >>> 13)) * 1274126177; return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
@@ -239,6 +240,7 @@ export function createRenderer(canvas, mini) {
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(fog, 0, 0, MAP_W, MAP_H, 0, 0, MAP_W * TILE, MAP_H * TILE);
     drawTerritory(ctx, state, cam, vw, vh, !!ui.placing || ui.mode === 'road'); // on top of the fog so the border stays readable
+    roadOrders(ctx, state);
     if (ui.mode === 'road' && ui.road) roadPreview(ctx, state, ui.road, now);
     ctx.fillStyle = '#0b0d12'; // map border
     // health bars (above fog for own and visible)
@@ -252,7 +254,8 @@ export function createRenderer(canvas, mini) {
     // status bubbles (own houses and production buildings)
     for (const b of bs) {
       if (b.owner !== 0 || !b.done) continue;
-      const icon = b.type === 'house' ? houseBubble(state, b) : BUILDINGS[b.type].prod ? prodBubble(b) : null;
+      const icon = b.demolishing ? '🔨' : b.type === 'house' ? houseBubble(state, b) : BUILDINGS[b.type].prod ? prodBubble(b) : null;
+      if (b.demolishing) bar(ctx, b.tx * TILE + 4, b.ty * TILE + 3, b.size * TILE - 8, 4, 1 - b.demoT / demolishTime(b), '#e08a2c');
       if (icon) bubble(ctx, (b.tx + b.size / 2) * TILE, b.ty * TILE - 12, icon, now);
     }
     // construction progress
@@ -432,6 +435,20 @@ function workRadius(c, state, b) {
     if (Math.hypot(x + 0.5 - cx, y + 0.5 - cy) > g.radius || !g.codes.includes(state.map.res[y * MAP_W + x]) || !state.explored[y * MAP_W + x]) continue;
     c.strokeRect(x * TILE + 2, y * TILE + 2, TILE - 4, TILE - 4);
   }
+}
+// ordered road tiles: dashed outline, filling up while a villager paves them
+function roadOrders(c, state) {
+  const jobs = state.roadJobs;
+  if (!jobs || !jobs.length) return;
+  c.setLineDash([4, 3]); c.lineWidth = 1.5;
+  for (const j of jobs) {
+    if (j.owner !== 0) continue;
+    const x = (j.i % MAP_W) * TILE, y = ((j.i / MAP_W) | 0) * TILE;
+    c.fillStyle = 'rgba(185,164,124,0.35)'; c.fillRect(x + 5, y + 5, TILE - 10, TILE - 10);
+    if (j.t > 0) { c.fillStyle = 'rgba(185,164,124,0.9)'; c.fillRect(x + 5, y + 5, (TILE - 10) * Math.min(1, j.t / BUILD_ROAD_TIME), TILE - 10); }
+    c.strokeStyle = 'rgba(255,240,200,0.8)'; c.strokeRect(x + 5, y + 5, TILE - 10, TILE - 10);
+  }
+  c.setLineDash([]);
 }
 // road tool: planned tiles (new = bright, existing road = faint) and the start marker
 function roadPreview(c, state, r, now) {

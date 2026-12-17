@@ -76,7 +76,8 @@ export const BUILD_GROUPS = [
 ];
 
 // Roads: units walk at `offroad` × speed on open ground, full speed on roads
-export const ROAD = { offroad: 0.7, cost: { stone: 2 }, refund: { stone: 1 } };
+export const ROAD = { offroad: 0.7, cost: { stone: 2 }, refund: { stone: 1 }, time: 1.2 }; // time: seconds per tile for one villager
+export const DEMOLISH = { timeFactor: 0.5, minTime: 6 }; // one villager takes buildTime × timeFactor
 
 export const HELP_RADIUS = 8;      // tiles: idle villagers this close to a new foundation come and help
 export const INTERACT = 0.6;       // tiles: how close a villager must be to gather/build/drop off

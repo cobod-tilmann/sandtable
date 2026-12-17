@@ -264,7 +264,7 @@ export function routesOf(b) {
   return b.routes;
 }
 export const linkedSuppliers = (state, consumer) => state.ents.filter(e => e.kind === 'b' && !e.dead && e.done && routesOf(e).includes(consumer.id));
-const liveRoutes = (state, b) => routesOf(b).filter(id => alive(state, id));
+const liveRoutes = (state, b) => routesOf(b).filter(id => { const e = alive(state, id); return e && !e.demolishing; });
 
 // Toggle a route supplier -> consumer (used by the Routes mode). Returns true if now linked.
 export function toggleRoute(state, supplierId, consumerId) {
@@ -366,7 +366,7 @@ export function resourceInRadius(state, b, code, radius) {
 export function nearestStore(state, b) {
   let best = null, bd = Infinity;
   for (const e of state.ents) {
-    if (e.kind !== 'b' || e.owner !== b.owner || !e.done || e.dead || !(e.type === 'storehouse' || e.type === 'towncenter')) continue;
+    if (e.kind !== 'b' || e.owner !== b.owner || !e.done || e.dead || e.demolishing || !(e.type === 'storehouse' || e.type === 'towncenter')) continue;
     const d = dist(e, b);
     if (d < bd) { bd = d; best = e; }
   }
@@ -387,6 +387,7 @@ export function updateProduction(state, dt) {
   for (const b of state.ents) {
     const prod = BUILDINGS[b.type] && BUILDINGS[b.type].prod;
     if (!prod || !b.done || b.dead) continue;
+    if (b.demolishing) { b.status = 'demolish'; continue; }
     if (b.out == null) { b.out = 0; b.pt = null; }
     b.inStock = b.inStock || {};
     const pl = state.players[b.owner];

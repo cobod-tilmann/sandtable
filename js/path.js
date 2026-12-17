@@ -95,7 +95,11 @@ export function findPath(map, sx, sy, goal) {
       if (dx && dy && (!passable(map, cx + dx, cy) || !passable(map, cx, cy + dy))) continue;
       const n = ny * MAP_W + nx;
       if (closed[n] === gen) continue;
-      const ng = g[cur] + cost * (map.road && !map.road[n] ? OFFROAD_COST : 1); // roads are faster
+      // roads are faster; a diagonal step only counts as road if both corner tiles are road too,
+      // so units and carts follow a road around its bends instead of cutting across the grass
+      let m = map.road && !map.road[n] ? OFFROAD_COST : 1;
+      if (m === 1 && dx && dy && map.road && !(map.road[cy * MAP_W + nx] && map.road[ny * MAP_W + cx])) m = OFFROAD_COST + 0.05;
+      const ng = g[cur] + cost * m;
       if (stamp[n] === gen && ng >= g[n]) continue;
       stamp[n] = gen; g[n] = ng; came[n] = cur;
       f[n] = ng + rectDist(nx, ny, goal) * 1.001;

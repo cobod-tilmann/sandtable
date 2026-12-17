@@ -76,9 +76,15 @@ export function roadProblem(state, owner, x, y) {
  * Existing road tiles are reused (nearly free), so a new road joins the network.
  * Returns { tiles: [[x,y]...], newTiles, problem }.
  */
+// tiles ordered but not paved yet (a villager lays them)
+export const roadJobs = state => state.roadJobs || (state.roadJobs = []);
+export const pendingRoad = (state, i) => roadJobs(state).some(j => j.i === i);
+
 export function planRoad(state, owner, a, b) {
   const m = state.map;
-  const ok = i => m.road[i] || !roadProblem(state, owner, i % MAP_W, (i / MAP_W) | 0);
+  const pend = new Set(roadJobs(state).filter(j => j.owner === owner).map(j => j.i));
+  const has = i => m.road[i] || pend.has(i);
+  const ok = i => has(i) || !roadProblem(state, owner, i % MAP_W, (i / MAP_W) | 0);
   const s = a[1] * MAP_W + a[0], t = b[1] * MAP_W + b[0];
   if (!ok(s)) return { problem: roadProblem(state, owner, a[0], a[1]) };
   if (!ok(t)) return { problem: roadProblem(state, owner, b[0], b[1]) };
@@ -100,7 +106,7 @@ export function planRoad(state, owner, a, b) {
       if (done[n] || !ok(n)) continue;
       // reuse roads; small penalty for turning keeps roads straight
       const turn = came[cur] >= 0 && (cur - came[cur]) !== (n - cur) ? 0.3 : 0;
-      const d = dist[cur] + (m.road[n] ? 0.1 : 1) + turn;
+      const d = dist[cur] + (has(n) ? 0.1 : 1) + turn;
       if (d < dist[n]) { dist[n] = d; came[n] = cur; open.push(n); }
     }
   }
@@ -108,7 +114,7 @@ export function planRoad(state, owner, a, b) {
   const tiles = [];
   for (let n = t; n !== -1; n = came[n]) tiles.push([n % MAP_W, (n / MAP_W) | 0]);
   tiles.reverse();
-  return { tiles, newTiles: tiles.filter(([x, y]) => !m.road[y * MAP_W + x]).length };
+  return { tiles, newTiles: tiles.filter(([x, y]) => !has(y * MAP_W + x)).length };
 }
 
 export const roadCost = n => Object.fromEntries(Object.entries(ROAD.cost).map(([k, v]) => [k, v * n]));
@@ -120,19 +126,42 @@ function dirtyAround(state, x, y) {
   }
 }
 
-// lays the planned tiles that are still free and affordable; returns how many were laid
+// orders the planned tiles that are still free and affordable (paid now, a villager lays them
+// in this order); returns how many were ordered
 export function buildRoad(state, owner, tiles) {
-  const pl = state.players[owner], m = state.map;
+  const pl = state.players[owner], m = state.map, jobs = roadJobs(state);
   let n = 0;
   for (const [x, y] of tiles) {
     const i = y * MAP_W + x;
-    if (m.road[i] || roadProblem(state, owner, x, y)) continue;
+    if (m.road[i] || pendingRoad(state, i) || roadProblem(state, owner, x, y)) continue;
     if (Object.entries(ROAD.cost).some(([k, v]) => (pl.res[k] || 0) < v)) break;
     for (const [k, v] of Object.entries(ROAD.cost)) pl.res[k] -= v;
-    m.road[i] = 1 + owner; m.wear[i] = 0; n++;
-    dirtyAround(state, x, y);
+    jobs.push({ i, owner, t: 0 }); n++;
   }
   return n;
+}
+
+// a villager finished paving tile i (returns false if the tile can no longer take a road: refunded)
+export function layRoad(state, job) {
+  const jobs = roadJobs(state), k = jobs.indexOf(job);
+  if (k >= 0) jobs.splice(k, 1);
+  const x = job.i % MAP_W, y = (job.i / MAP_W) | 0, m = state.map;
+  if (m.road[job.i] || roadProblem(state, job.owner, x, y)) {
+    for (const [r, v] of Object.entries(ROAD.cost)) state.players[job.owner].res[r] += v;
+    return false;
+  }
+  m.road[job.i] = 1 + job.owner; m.wear[job.i] = 0;
+  dirtyAround(state, x, y);
+  return true;
+}
+
+// cancel an ordered tile that isn't paved yet: full refund
+export function cancelRoadJob(state, owner, x, y) {
+  const jobs = roadJobs(state), k = jobs.findIndex(j => j.i === y * MAP_W + x && j.owner === owner);
+  if (k < 0) return false;
+  jobs.splice(k, 1);
+  for (const [r, v] of Object.entries(ROAD.cost)) state.players[owner].res[r] += v;
+  return true;
 }
 
 export function removeRoad(state, owner, x, y) {

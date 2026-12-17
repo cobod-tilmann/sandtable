@@ -6,10 +6,10 @@ import * as S from './sim.js';
 import { aiUpdate } from './ai.js';
 import { createRenderer, towersInReach } from './render.js';
 import { attachInput } from './input.js';
-import { planRoad, buildRoad, removeRoad, roadCost, roadProblem } from './roads.js';
+import { planRoad, buildRoad, removeRoad, roadCost, roadProblem, pendingRoad, cancelRoadJob } from './roads.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.2.20';
+const VERSION = 'v0.2.21';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { watchman: '💂', villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', marker: '🚩', fishery: '🎣', butcher: '🔪', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
@@ -142,9 +142,11 @@ function onTap(sx, sy) {
       if (hit.unit.owner !== 0) { S.cmdAttack(state, ids, hit.unit.id); marker(hit.unit.x, hit.unit.y, '#ff5a4a'); return; }
       return selectUnitTap(hit.unit, now);
     }
+    if (vills.length && !hit.building && pendingRoad(state, idx(Math.floor(wx), Math.floor(wy)))) { S.cmdPave(state, vills.map(v => v.id), 0); marker(wx, wy, '#f0c040'); return; }
     if (hit.building) {
       const b = hit.building;
       if (b.owner !== 0) { S.cmdAttack(state, ids, b.id); marker(wx, wy, '#ff5a4a'); return; }
+      if (vills.length && b.demolishing) { S.cmdHelpDemolish(state, vills.map(v => v.id), b.id); marker(wx, wy, '#f0c040'); return; }
       if (vills.length && !b.done) { S.cmdBuild(state, vills.map(v => v.id), b.id); marker(wx, wy, '#f0c040'); return; }
       if (vills.length && b.type !== 'farm' && b.hp < BUILDINGS[b.type].hp) { S.cmdRepair(state, vills.map(v => v.id), b.id); marker(wx, wy, '#f0c040'); return; }
       if (vills.length && BUILDINGS[b.type].prod) { const w = S.cmdWork(state, vills.map(v => v.id), b.id); if (w) ui.toast(`No free ${BUILDINGS[b.type].name} for ${w} villager${w > 1 ? 's' : ''} – one worker each`); marker(wx, wy, '#f0c040'); return; }
@@ -246,7 +248,7 @@ function buildPanel() {
     const cost = roadCost(Math.max(1, n));
     const sub = r.erase ? 'Tap road tiles to remove them' : !r.a ? 'Tap where the road should start' : `${n} new tile${n === 1 ? '' : 's'} · ${costText(roadCost(n))} – tap further to extend, then ✓`;
     return ui.setPanel({ icon: '🛤️', title: r.erase ? 'Remove road' : 'Build road', sub,
-      note: 'On roads units and carts move at full speed; on open ground they are 30% slower. Ground that is walked a lot wears into a dirt path.',
+      note: 'A free villager paves ordered tiles (idle ones first; a borrowed gatherer goes back afterwards). Tap ordered tiles with villagers selected to send more. On roads units and carts move at full speed; on open ground 30% slower.',
       buttons: r.erase ? [
         { icon: '🛤️', label: 'Build', onClick: () => { r.erase = false; } },
         { icon: '✔︎', label: 'Done', onClick: () => { sel.mode = null; } },
@@ -422,22 +424,29 @@ function buildPanel() {
     if (b.queue[0] && b.queue[0].blocked) sub = '⚠️ Population limit – build houses';
   }
   const lastTC = b.type === 'towncenter' && b.done && !state.ents.some(e => e !== b && !e.dead && e.owner === 0 && e.type === 'towncenter' && e.done);
-  if (own && !lastTC) {
+  if (own && b.demolishing) {
+    const n = state.ents.filter(u => u.kind === 'u' && !u.dead && u.task && u.task.k === 'demolish' && u.task.id === b.id).length;
+    const pct = Math.floor(100 * b.demoT / S.demolishTime(b));
+    sub = `🔨 Being demolished – ${pct}% · ` + (n ? `${n} villager${n > 1 ? 's' : ''} at work` : 'waiting for a free villager');
+    note = `Refund when it's gone: ${costText(S.demolishRefund(b)) || 'nothing'}. Tap it with villagers selected to send more help.`;
+    buttons.length = 0;
+    buttons.push({ icon: '↩︎', label: 'Stop demolishing', onClick: () => { S.cmdStopDemolish(state, b.id); ui.toast(`${def.name} keeps standing`); } });
+  } else if (own && !lastTC) {
     // two taps: Demolish, then confirm (resets after 3 s)
     const armed = sel.demolish === b.id && performance.now() < sel.demolishUntil;
     const refund = costText(S.demolishRefund(b));
-    buttons.push({ icon: armed ? '⚠️' : '🔨', label: armed ? 'Tap to confirm' : 'Demolish', cls: armed ? 'danger' : '', cost: refund ? '+' + refund : '',
+    buttons.push({ icon: armed ? '⚠️' : '🔨', label: armed ? 'Tap to confirm' : b.done ? 'Demolish' : 'Cancel', cls: armed ? 'danger' : '', cost: refund ? '+' + refund : '',
       onClick: () => {
         if (!armed) { sel.demolish = b.id; sel.demolishUntil = performance.now() + 3000; setTimeout(() => ui.forcePanel(), 3050); return; }
         const err = S.cmdDemolish(state, 0, b.id);
         sel.demolish = null;
         if (err) return ui.toast(err);
-        ui.toast(`🔨 ${def.name} ${b.done ? 'demolished' : 'cancelled'}${refund ? ' · ' + refund + ' back' : ''}`);
-        select([]);
+        if (!b.done) { ui.toast(`🔨 ${def.name} cancelled${refund ? ' · ' + refund + ' back' : ''}`); select([]); }
+        else ui.toast(`🔨 A villager is coming to take the ${def.name} down`);
       } });
   }
   return ui.setPanel({ icon: ICON[b.type], title, sub, hp: [b.hp, def.hp], buttons, queue, note, close: deselect },
-    `b|${sel.demolish === b.id && performance.now() < sel.demolishUntil}|${b.id}|${b.dig}|${b.raise}|${b.resow}|${b.crop}|${routesOf(b).join(',')}|${S.activeWorkers(state, b).length}|${S.activeFarmer(state, b) ? 1 : 0}|${sub}|${note}|${Math.ceil(b.hp)}|${b.queue.map(q => q.type + Math.floor(q.t / UNITS[q.type].time * 20)).join(',')}|${affordSig}`);
+    `b|${sel.demolish === b.id && performance.now() < sel.demolishUntil}|${b.demolishing}|${b.id}|${b.dig}|${b.raise}|${b.resow}|${b.crop}|${routesOf(b).join(',')}|${S.activeWorkers(state, b).length}|${S.activeFarmer(state, b) ? 1 : 0}|${sub}|${note}|${Math.ceil(b.hp)}|${b.queue.map(q => q.type + Math.floor(q.t / UNITS[q.type].time * 20)).join(',')}|${affordSig}`);
 }
 
 // Men-at-Arms, Watchmen, Crossbowmen, Villagers ...
@@ -455,7 +464,7 @@ function startRoads() { sel.mode = 'road'; sel.road = { a: null, plan: null, era
 const ROAD_WHY = { blocked: 'Roads go on open ground – not on buildings, trees or water', territory: 'Roads can only be built in your territory', unreachable: 'No way through your territory to there' };
 function roadTap(tx, ty) {
   const r = sel.road;
-  if (r.erase) { if (removeRoad(state, 0, tx, ty)) ui.toast('Road removed (half the stone back)'); else ui.toast('Tap a road tile to remove it'); return; }
+  if (r.erase) { if (cancelRoadJob(state, 0, tx, ty)) ui.toast('Planned tile cancelled (stone back)'); else if (removeRoad(state, 0, tx, ty)) ui.toast('Road removed (half the stone back)'); else ui.toast('Tap a road tile to remove it'); return; }
   if (!r.a) {
     const p = state.map.road[ty * MAP_W + tx] ? null : roadProblem(state, 0, tx, ty);
     if (p) return ui.toast(ROAD_WHY[p]);
@@ -469,8 +478,8 @@ function confirmRoad() {
   const r = sel.road;
   if (!r.plan || !r.plan.tiles) return;
   const n = buildRoad(state, 0, r.plan.tiles);
-  if (n < r.plan.newTiles) ui.toast(n ? `🛤️ ${n} tiles built – out of stone for the rest` : 'Not enough stone');
-  else ui.toast(n ? `🛤️ ${n} road tile${n === 1 ? '' : 's'} built` : 'Already a road');
+  if (n < r.plan.newTiles) ui.toast(n ? `🛤️ ${n} tiles ordered – out of stone for the rest` : 'Not enough stone');
+  else ui.toast(n ? `🛤️ ${n} road tile${n === 1 ? '' : 's'} ordered – a free villager paves them` : 'Already a road');
   if (n) { r.a = r.plan.tiles[r.plan.tiles.length - 1]; r.plan = planRoad(state, 0, r.a, r.a); } // carry on from the end
 }
 
@@ -504,6 +513,7 @@ function handleEvents() {
     else if (ev.type === 'fallow' && ev.owner === 0) ui.toast(`🌾 Field empty – need ${costText(BUILDINGS.farm.resowCost)} to resow`);
     else if (ev.type === 'repairStopped' && ev.owner === 0) ui.toast('🔨 Repair stopped – not enough ' + ev.missing.join(' & '));
     else if (ev.type === 'repaired' && ev.owner === 0) ui.toast(`🔨 ${BUILDINGS[ev.building].name} repaired`);
+    else if (ev.type === 'demolished' && ev.owner === 0 && ev.done) ui.toast(`🔨 ${BUILDINGS[ev.building].name} demolished`);
     else if (ev.type === 'built' && ev.owner === 0) ui.toast(`${ICON[ev.building]} ${BUILDINGS[ev.building].name} finished`);
     else if (ev.type === 'gameover') gameOver(ev.winner, ev.reason);
   }
@@ -647,8 +657,8 @@ const HELP = `
 <li>A supplier with several linked receivers takes turns delivering to them; if one is full on arrival, the load goes to the storehouse.</li>
 <li><b>Watchmen</b> (Barracks): select them, tap 🔁 Patrol and two Watch Towers up to 20 tiles apart. While they patrol, the land along the route (4 tiles each side) is yours; it lapses 30 s after the last watchman leaves. Buildings keep their own land.</li>
 <li>A <b>Mine</b> (two miners) digs iron, gold or stone within 5 tiles (switch in its panel if several are in reach) – 1.6× faster than villagers. Iron only comes from mines; gold and stone can also be mined by hand. Men-at-Arms and Crossbowmen need 🛠️ tools.</li>
-<li><b>Demolish</b> 🔨 (in a building's panel, tap twice): a foundation that isn't finished gives its full cost back, a finished building half. Goods stored in it go back to your stock and its workers are free again.</li>
-<li><b>Roads</b> 🛤️ (Town Center or the build menu): tap a start and an end tile, then ✓. Units and carts are 30% slower on open ground and full speed on roads, and they prefer roads. 2 stone per tile. Well-walked ground wears into a dirt path that shows where your people go.</li>
+<li><b>Demolish</b> 🔨 (in a building's panel, tap twice): a finished building stops working and a free villager takes it down (half its build time; send more villagers to go faster). You get half its cost back plus the goods stored in it. An unfinished foundation is cancelled at once with a full refund.</li>
+<li><b>Roads</b> 🛤️ (Town Center or the build menu): tap a start and an end tile, then ✓. A free villager paves the tiles (about a second each). Units and carts are 30% slower on open ground and full speed on roads, and they prefer roads. 2 stone per tile. Well-walked ground wears into a dirt path that shows where your people go.</li>
 <li><b>Fish or meat</b> 🐟🥩: Citizens and Patricians need it. A Fishery at a lake sends its fisher out by boat (fished spots recover slowly); a Sheep Farm switched to "For: butcher" supplies a Butcher, which makes meat.</li>
 <li><b>Townhouses</b>: Citizen houses upgrade when you have 🧶 cloth (Sheep Farm → Weaver), a ⛪ Chapel within 10 tiles, plus 40 wood and 2 tools. Patricians pay the most taxes.</li>
 <li>💤 jumps to idle villagers, ⚔️ selects your army, 🏰 your Town Center.</li>

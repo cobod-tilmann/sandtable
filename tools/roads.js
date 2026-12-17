@@ -23,7 +23,11 @@ const walkTime = (s, u, x, y) => { cmdMove(s, [u.id], x, y); return run(s, 60, (
   s.players[0].res.stone = 1000;
   const plan = planRoad(s, 0, [x0, y0], [x0 + len - 1, y0]);
   const n = buildRoad(s, 0, plan.tiles);
-  console.log(`road plan ${plan.tiles.length} tiles (new ${plan.newTiles}), built ${n}, stone left ${s.players[0].res.stone}`);
+  const laid = () => s.map.road.reduce((a, v) => a + (v ? 1 : 0), 0);
+  console.log(`road plan ${plan.tiles.length} tiles (new ${plan.newTiles}), ordered ${n}, laid at once ${laid()}, stone left ${s.players[0].res.stone}`);
+  const tPave = run(s, 120, () => !s.roadJobs.some(j => j.owner === 0));
+  console.log(`a free villager paved ${laid()} tiles in ${tPave.toFixed(0)}s`);
+  u.task = null; u.x = x0 + len - 0.5; u.y = y0 + 0.5;
   const on = walkTime(s, u, x0 + 0.5, y0 + 0.5);
   console.log(`${len - 1} tiles: open ground ${off.toFixed(1)}s, road ${on.toFixed(1)}s (ratio ${(on / off).toFixed(2)})`);
   // path preference: from 2 tiles below the start to 2 below the end – does the unit use the road?
@@ -60,4 +64,21 @@ const walkTime = (s, u, x, y) => { cmdMove(s, [u.id], x, y); return run(s, 60, (
   for (let t = 0; t < 15 * 60; t += 0.05) { update(s, 0.05); aiUpdate(s, 1, 0.05); }
   const roads = [0, 0]; for (const v of s.map.road) if (v) roads[v - 1]++;
   console.log(`AI after 15 min: ${roads[1]} road tiles, villagers ${s.ents.filter(e => e.owner === 1 && e.type === 'villager').length}, stone ${s.players[1].res.stone | 0}`);
+}
+
+{
+  // an L-shaped road: does a walker follow the bend instead of cutting the corner?
+  const s = newGame(3, { aiMode: 'friendly' }); s.explored.fill(1); s.noTerritory = true;
+  let x0, y0;
+  outer: for (let y = 10; y < 50; y++) for (let x = 4; x < 50; x++) {
+    for (let dy = -1; dy <= 9; dy++) for (let dx = -1; dx <= 9; dx++) if (!passable(s.map, x + dx, y + dy) || s.map.occ[(y + dy) * 64 + x + dx]) continue;
+    let ok = true; for (let dy = -1; dy <= 9 && ok; dy++) for (let dx = -1; dx <= 9 && ok; dx++) if (!passable(s.map, x + dx, y + dy) || s.map.occ[(y + dy) * 64 + x + dx]) ok = false;
+    if (ok) { x0 = x; y0 = y; break outer; }
+  }
+  for (let k = 0; k <= 8; k++) { s.map.road[y0 * 64 + x0 + k] = 1; s.map.road[(y0 + k) * 64 + x0 + 8] = 1; }
+  const u = spawnUnit(s, 'villager', 0, x0 + 0.5, y0 + 0.5);
+  let off = 0, n = 0;
+  cmdMove(s, [u.id], x0 + 8.5, y0 + 8.5);
+  run(s, 30, () => { n++; if (!s.map.road[Math.floor(u.y) * 64 + Math.floor(u.x)]) off++; return Math.hypot(u.x - x0 - 8.5, u.y - y0 - 8.5) < 0.05; });
+  console.log(`L-shaped road: walker off the road ${(100 * off / n).toFixed(0)}% of the trip`);
 }

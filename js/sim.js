@@ -1,9 +1,9 @@
 // Game simulation: state, entities, commands and the per-frame update.
 // No DOM access here, so it can also run headless (node) for testing.
-import { PATROL, JOBS, HUT_BUFFER, IN_CAP, GOALS, MAP_W, MAP_H, UNITS, BUILDINGS, TILE_RES, R, CARRY, FARM_RATE, START_RES, POP_MAX, INTERACT, HELP_RADIUS, RES_TYPES } from './config.js';
+import { ROAD, DEMOLISH, PATROL, JOBS, HUT_BUFFER, IN_CAP, GOALS, MAP_W, MAP_H, UNITS, BUILDINGS, TILE_RES, R, CARRY, FARM_RATE, START_RES, POP_MAX, INTERACT, HELP_RADIUS, RES_TYPES } from './config.js';
 import { generateMap, passable, idx, inBounds, TC_POS, findNearestResource } from './map.js';
 import { findPath } from './path.js';
-import { speedAt, tread, updateWear, clearRoadUnder, ensureRoadLayers } from './roads.js';
+import { speedAt, tread, updateWear, clearRoadUnder, ensureRoadLayers, layRoad, cancelRoadJob } from './roads.js';
 import { updateEconomy, updateProduction, computeTerritory, inTerritory, initHouse, autoLink, deliveryTarget, receive, resourceInRadius, digCode, DIG_GOOD, outputOf } from './economy.js';
 
 const SAVE_VERSION = 2;
@@ -257,6 +257,7 @@ export function cmdQueueBuild(state, ids, bid) {
 export function cmdTrain(state, bid, utype) {
   const b = get(state, bid);
   if (!b || !b.done) return { ok: false, reason: 'Not ready' };
+  if (b.demolishing) return { ok: false, reason: 'Being demolished' };
   const def = UNITS[utype];
   if (b.queue.length >= 5) return { ok: false, reason: 'Queue full' };
   if (!canAfford(state, b.owner, def.cost)) return { ok: false, reason: 'Not enough ' + missing(state, b.owner, def.cost).join(' & ') };
@@ -268,12 +269,42 @@ export function cmdTrain(state, bid, utype) {
 // Demolish an own building. A foundation (not finished) refunds its full cost; a finished
 // building refunds half. Goods stored in it go back to stock; queued units are refunded.
 export const demolishRefund = b => Object.fromEntries(Object.entries(BUILDINGS[b.type].cost).map(([k, v]) => [k, Math.floor(b.done ? v / 2 : v)]));
+export const demolishTime = b => Math.max(DEMOLISH.minTime, (BUILDINGS[b.type].buildTime || 20) * DEMOLISH.timeFactor);
+
+// Demolish an own building. An unfinished foundation is cancelled at once (full refund).
+// A finished building stops working and is taken down by villagers (see doDemolish); the
+// refund comes when it is gone. Returns an error text or null.
 export function cmdDemolish(state, owner, bid) {
   const b = get(state, bid);
   if (!b || b.kind !== 'b' || b.dead || b.owner !== owner) return 'Not your building';
   if (b.type === 'towncenter' && b.done && !state.ents.some(e => e !== b && !e.dead && e.owner === owner && e.type === 'towncenter' && e.done)) return 'You can\'t demolish your last Town Center';
   while (b.queue && b.queue.length) cmdCancelTrain(state, bid, b.queue.length - 1);
-  const pl = state.players[owner];
+  if (!b.done) { removeBuilding(state, b); return null; }
+  b.demolishing = true; b.demoT = 0;
+  // whoever worked or farmed there is free again
+  for (const u of state.ents) if (u.kind === 'u' && u.task && (u.task.id === bid || u.task.drop === bid) && u.task.k !== 'demolish') { u.task = null; u.path = null; }
+  dispatchJobs(state, true);
+  return null;
+}
+
+export function cmdStopDemolish(state, bid) {
+  const b = get(state, bid);
+  if (!b || !b.demolishing) return;
+  b.demolishing = false; b.demoT = 0;
+  for (const u of state.ents) if (u.kind === 'u' && u.task && u.task.k === 'demolish' && u.task.id === bid) endJob(u);
+}
+
+// send villagers to help take a building down
+export function cmdHelpDemolish(state, ids, bid) {
+  for (const u of clearQueues(units(state, ids))) if (u.type === 'villager') { u.task = { k: 'demolish', id: bid }; u.path = null; }
+}
+// send villagers to pave ordered road tiles
+export function cmdPave(state, ids, owner) {
+  for (const u of clearQueues(units(state, ids))) if (u.type === 'villager') { u.task = { k: 'road', owner }; u.path = null; }
+}
+
+function removeBuilding(state, b) {
+  const pl = state.players[b.owner];
   for (const [k, v] of Object.entries(demolishRefund(b))) pl.res[k] = (pl.res[k] || 0) + v;
   if (b.out && BUILDINGS[b.type].prod) { const g = outputOf(b); if (g) pl.res[g] = (pl.res[g] || 0) + Math.floor(b.out); }
   for (const [k, v] of Object.entries(b.inStock || {})) pl.res[k] = (pl.res[k] || 0) + Math.floor(v);
@@ -281,11 +312,73 @@ export function cmdDemolish(state, owner, bid) {
   b.hp = 0; b.dead = true;
   markFootprint(state, b, false);
   state.territoryDirty = true;
-  // whoever worked, built or farmed there is free again
-  for (const u of state.ents) if (u.kind === 'u' && u.task && (u.task.id === bid || u.task.drop === bid)) { u.task = null; u.path = null; }
+  for (const u of state.ents) if (u.kind === 'u' && u.task && (u.task.id === b.id || u.task.drop === b.id)) endJob(u);
   recountPop(state);
-  state.events.push({ type: 'demolished', owner, building: b.type, x: centerOf(b)[0], y: centerOf(b)[1] });
-  return null;
+  state.events.push({ type: 'demolished', owner: b.owner, building: b.type, done: b.done, x: centerOf(b)[0], y: centerOf(b)[1] });
+}
+
+// ---- jobs that need a villager: paving road tiles and demolishing ----
+// A job borrows the nearest free villager (idle ones first). A borrowed gatherer goes back
+// to gathering afterwards. Assigned workers (farmers, millers, ...) are never borrowed.
+function endJob(u) { u.task = u.task && u.task.resume || null; u.path = null; }
+const BUSY = new Set(['build', 'repair', 'road', 'demolish', 'attack', 'move', 'drop']);
+function recruit(state, owner, x, y) {
+  let best = null, bd = Infinity;
+  for (const u of state.ents) {
+    if (u.kind !== 'u' || u.dead || u.owner !== owner || u.type !== 'villager' || jobOf(state, u)) continue;
+    if (u.task && BUSY.has(u.task.k)) continue;
+    if (u.buildQueue && u.buildQueue.length) continue;
+    const d = Math.hypot(u.x - x, u.y - y) + (u.task ? 40 : 0); // idle villagers first
+    if (d < bd) { bd = d; best = u; }
+  }
+  return best;
+}
+function dispatchJobs(state, now = false) {
+  state.jobT = (state.jobT || 0) - (now ? 99 : 0);
+  if (state.jobT > 0) return;
+  state.jobT = 1;
+  const on = (k, f) => state.ents.some(u => u.kind === 'u' && !u.dead && u.task && u.task.k === k && f(u));
+  for (const b of state.ents) {
+    if (b.kind !== 'b' || b.dead || !b.demolishing || on('demolish', u => u.task.id === b.id)) continue;
+    const u = recruit(state, b.owner, ...centerOf(b));
+    if (u) u.task = { k: 'demolish', id: b.id, resume: u.task && u.task.k === 'gather' ? u.task : null };
+  }
+  for (const owner of [0, 1]) {
+    const jobs = (state.roadJobs || []).filter(j => j.owner === owner);
+    if (!jobs.length || on('road', u => u.owner === owner)) continue;
+    const j = jobs[0], u = recruit(state, owner, j.i % MAP_W + 0.5, ((j.i / MAP_W) | 0) + 0.5);
+    if (u) u.task = { k: 'road', owner, resume: u.task && u.task.k === 'gather' ? u.task : null };
+  }
+}
+
+function doDemolish(state, u, t, dt) {
+  const b = get(state, t.id);
+  if (!b || b.dead || !b.demolishing) { endJob(u); return; }
+  const r = approach(state, u, rectOf(b), INTERACT, dt);
+  if (r === 'fail') { endJob(u); return; }
+  if (r !== 'arrived') return;
+  u.working = true;
+  b.demoT += dt;                                   // several villagers add up
+  if (b.demoT >= demolishTime(b)) removeBuilding(state, b);
+}
+
+function doRoad(state, u, t, dt) {
+  const jobs = (state.roadJobs || []).filter(j => j.owner === t.owner);
+  let j = t.job && jobs.find(x => x === t.job || x.i === t.job.i);
+  if (!j) {
+    // next tile: nearest one nobody else is paving
+    const taken = new Set(state.ents.filter(o => o !== u && o.kind === 'u' && o.task && o.task.k === 'road' && o.task.job).map(o => o.task.job.i));
+    let bd = Infinity;
+    for (const x of jobs) { if (taken.has(x.i)) continue; const d = Math.hypot(x.i % MAP_W + 0.5 - u.x, ((x.i / MAP_W) | 0) + 0.5 - u.y); if (d < bd) { bd = d; j = x; } }
+    if (!j) { endJob(u); return; }
+    t.job = j; u.path = null;
+  }
+  const r = approach(state, u, { x: j.i % MAP_W, y: (j.i / MAP_W) | 0, w: 1, h: 1 }, INTERACT, dt);
+  if (r === 'fail') { cancelRoadJob(state, j.owner, j.i % MAP_W, (j.i / MAP_W) | 0); t.job = null; return; }
+  if (r !== 'arrived') return;
+  u.working = true;
+  j.t += dt;
+  if (j.t >= ROAD.time) { layRoad(state, j); t.job = null; }
 }
 
 export function cmdCancelTrain(state, bid, i) {
@@ -412,7 +505,7 @@ export function cmdWork(state, ids, bid) {
   const vs = clearQueues(units(state, ids)).filter(u => u.type === 'villager');
   if (!b || !BUILDINGS[b.type].prod || !vs.length) return 0;
   const [cx, cy] = centerOf(b);
-  const sites = state.ents.filter(e => e.type === b.type && e.owner === b.owner && e.done && !e.dead && (e === b || Math.hypot(centerOf(e)[0] - cx, centerOf(e)[1] - cy) < 12))
+  const sites = state.ents.filter(e => e.type === b.type && e.owner === b.owner && e.done && !e.dead && !e.demolishing && (e === b || Math.hypot(centerOf(e)[0] - cx, centerOf(e)[1] - cy) < 12))
     .sort((a, c) => (a === b ? -1 : c === b ? 1 : Math.hypot(centerOf(a)[0] - cx, centerOf(a)[1] - cy) - Math.hypot(centerOf(c)[0] - cx, centerOf(c)[1] - cy)));
   // villagers already working at a site keep their place
   const used = new Map(sites.map(x => [x.id, activeWorkers(state, x).filter(w => !vs.includes(w)).length]));
@@ -456,6 +549,7 @@ export function cmdFarm(state, ids, fid) {
   const f = get(state, fid);
   const vs = units(state, ids).filter(u => u.type === 'villager');
   if (!f || !vs.length) return 0;
+  if (f.demolishing) return vs.length;
   // (no clearQueues here: afterBuild calls this once the queue is empty anyway)
   const [cx, cy] = centerOf(f);
   const fields = state.ents.filter(e => e.type === 'farm' && e.owner === f.owner && e.done && !e.dead && (e === f || Math.hypot(centerOf(e)[0] - cx, centerOf(e)[1] - cy) < 12))
@@ -505,6 +599,7 @@ export function update(state, dt) {
   updateEconomy(state, dt);
   updateProduction(state, dt);
   updateWear(state, dt);
+  state.jobT = (state.jobT || 0) - dt; dispatchJobs(state);
   if (state.ents.some(e => e.dead)) {
     state.ents = state.ents.filter(e => { if (e.dead) state.byId.delete(e.id); return !e.dead; });
     recountPop(state);
@@ -680,6 +775,8 @@ function updateUnit(state, u, dt) {
     case 'work': doWork(state, u, t, dt); break;
     case 'build': doBuild(state, u, t, dt); break;
     case 'repair': doRepair(state, u, t, dt); break;
+    case 'demolish': doDemolish(state, u, t, dt); break;
+    case 'road': doRoad(state, u, t, dt); break;
     case 'drop': {
       const b = get(state, t.id);
       if (!b || !b.done) { u.task = null; break; }
@@ -790,7 +887,7 @@ function damage(state, target, amount, attacker) {
 function nearestDropoff(state, u, res) {
   let best = null, bestD = Infinity;
   for (const e of state.ents) {
-    if (e.kind !== 'b' || e.owner !== u.owner || !e.done || e.dead) continue;
+    if (e.kind !== 'b' || e.owner !== u.owner || !e.done || e.dead || e.demolishing) continue;
     const dr = BUILDINGS[e.type].dropoff;
     if (!dr || !dr.includes(res)) continue;
     const d = distToRect(u.x, u.y, rectOf(e));
@@ -865,7 +962,7 @@ function doGather(state, u, t, dt) {
 
 function doWork(state, u, t, dt) {
   const b = get(state, t.id);
-  if (!b || b.dead || !b.done) { u.task = null; return; }
+  if (!b || b.dead || !b.done || b.demolishing) { u.task = null; return; }
   const others = activeWorkers(state, b).filter(w => w !== u);
   if (others.length >= workerSlots(b) && others.every(w => w.id < u.id)) { u.task = null; return; } // over-staffed: newest leaves
   if (BUILDINGS[b.type].gather) return doGatherJob(state, u, t, b, dt);
@@ -1049,7 +1146,7 @@ function doGatherJob(state, u, t, b, dt) {
 
 function doFarm(state, u, t, dt) {
   const f = get(state, t.id);
-  if (!f || f.dead) {
+  if (!f || f.dead || f.demolishing) {
     if (u.carry.n > 0) { u.task = { k: 'gather', res: u.carry.res, tx: -1, ty: -1, ph: 'drop' }; return; }
     u.task = null; return;
   }
