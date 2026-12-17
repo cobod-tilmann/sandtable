@@ -270,6 +270,10 @@ function drawRoutes(c, state, ui, now) {
   } else {
     for (const id of ui.selected) {
       const b = state.byId.get(id);
+      // a selected watchman / tower shows its patrol routes
+      const t = b && b.kind === 'u' && b.task && (b.task.k === 'patrol' ? b.task : b.task.resume && b.task.resume.k === 'patrol' ? b.task.resume : null);
+      if (t) patrolLine(c, state, t.a, t.b, now);
+      if (b && b.type === 'tower') for (const cor of Object.values(state.corridors || {})) if (cor.a === b.id || cor.b === b.id) patrolLine(c, state, cor.a, cor.b, now);
       if (!b || b.kind !== 'b') continue;
       for (const s of linkedSuppliers(state, b)) pairs.push([s, b]);
       for (const id of routesOf(b)) { const to = state.byId.get(id); if (to && !to.dead) pairs.push([b, to]); }
@@ -286,6 +290,13 @@ function drawRoutes(c, state, ui, now) {
     c.beginPath(); c.moveTo(hx + Math.cos(ang) * 8, hy + Math.sin(ang) * 8); c.lineTo(hx + Math.cos(ang + 2.5) * 8, hy + Math.sin(ang + 2.5) * 8); c.lineTo(hx + Math.cos(ang - 2.5) * 8, hy + Math.sin(ang - 2.5) * 8); c.fill();
     if (len < 1) continue;
   }
+}
+function patrolLine(c, state, aId, bId, now) {
+  const a = state.byId.get(aId), b = state.byId.get(bId);
+  if (!a || !b) return;
+  c.strokeStyle = 'rgba(150,200,255,0.9)'; c.lineWidth = 2.5; c.setLineDash([4, 6]); c.lineDashOffset = -now / 60;
+  c.beginPath(); c.moveTo((a.tx + 0.5) * TILE, (a.ty + 0.5) * TILE); c.lineTo((b.tx + 0.5) * TILE, (b.ty + 0.5) * TILE); c.stroke();
+  c.setLineDash([]); c.lineDashOffset = 0;
 }
 function smokeSource(b) {
   const x = b.tx * TILE, y = b.ty * TILE, s = b.size * TILE;
@@ -458,6 +469,12 @@ function drawUnit(c, u, now, job) {
     c.save(); c.translate(5, -9); c.rotate(sw);
     c.fillStyle = '#d9dde3'; c.fillRect(-0.75, -11, 1.5, 11); c.fillStyle = '#6b4a2b'; c.fillRect(-2, -1, 4, 1.5);
     c.restore();
+  } else if (u.type === 'watchman') {
+    c.fillStyle = '#8d939c'; c.beginPath(); c.ellipse(0, -19, 5.5, 1.6, 0, 0, Math.PI * 2); c.fill(); c.beginPath(); c.arc(0, -19, 3, Math.PI, 0); c.fill(); // kettle hat
+    c.fillStyle = shade(col, 0.6); c.fillRect(-5, -13, 10, 3);                                   // tabard stripe
+    c.strokeStyle = '#7a5230'; c.lineWidth = 1.3; c.beginPath(); c.moveTo(5, 1); c.lineTo(5, -22); c.stroke(); // spear
+    c.fillStyle = '#d9dde3'; c.beginPath(); c.moveTo(3.5, -22); c.lineTo(5, -26); c.lineTo(6.5, -22); c.fill();
+    c.fillStyle = '#ffcf5a'; c.fillRect(-7, -9, 3, 4); c.fillStyle = 'rgba(255,207,90,0.25)'; circle(c, -5.5, -7, 4); // lantern
   } else if (u.type === 'manatarms') {
     c.fillStyle = '#9aa1ab'; c.beginPath(); c.roundRect(-4.5, -21, 9, 8, 2); c.fill();      // great helm
     c.fillStyle = '#222'; c.fillRect(-3, -17.5, 6, 1);

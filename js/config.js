@@ -27,6 +27,7 @@ export const START_RES = { food: 200, wood: 200, gold: 100, stone: 100, wheat: 0
 export const UNITS = {
   villager:  { name: 'Villager',  hp: 25, speed: 1.6, attack: 3, range: 0.5, cooldown: 1.5, armor: 0, sight: 5, cost: { food: 50 }, time: 12, radius: 0.28 },
   swordsman: { name: 'Swordsman', hp: 60, speed: 1.5, attack: 8, range: 0.5, cooldown: 1.3, armor: 1, sight: 5, cost: { food: 60, gold: 20 }, time: 18, radius: 0.32, military: true },
+  watchman:  { name: 'Watchman',  hp: 45, speed: 1.7, attack: 5, range: 0.5, cooldown: 1.4, armor: 1, sight: 8, cost: { food: 40, gold: 10 }, time: 14, radius: 0.3, military: true },
   manatarms: { name: 'Man-at-Arms', hp: 100, speed: 1.4, attack: 12, range: 0.5, cooldown: 1.4, armor: 3, sight: 5, cost: { food: 60, gold: 40, tools: 3 }, time: 24, radius: 0.34, military: true },
   crossbow:  { name: 'Crossbowman', hp: 45, speed: 1.6, attack: 8, range: 5, cooldown: 2.0, armor: 1, sight: 7, cost: { wood: 40, gold: 40, tools: 2 }, time: 24, radius: 0.3, military: true, projectile: true },
   archer:    { name: 'Archer',    hp: 35, speed: 1.6, attack: 5, range: 4.5, cooldown: 1.8, armor: 0, sight: 7, cost: { wood: 25, gold: 45 }, time: 20, radius: 0.3, military: true, projectile: true },
@@ -40,7 +41,7 @@ export const BUILDINGS = {
   house:      { name: 'House',       size: 2, hp: 300,  sight: 3, cost: { wood: 30 }, buildTime: 15, pop: 5, armor: 2 },
   farm:       { name: 'Farm',        size: 2, hp: 100,  sight: 2, cost: { wood: 60 }, buildTime: 10, walkable: true, food: 300, armor: 0, resowCost: { wood: 60 }, sowTime: 5 },
   storehouse: { name: 'Storehouse', short: 'Store',  size: 2, hp: 400,  sight: 4, cost: { wood: 100 }, buildTime: 20, dropoff: ALL, armor: 2 },
-  barracks:   { name: 'Barracks',    size: 3, hp: 800,  sight: 5, cost: { wood: 150 }, buildTime: 30, trains: ['swordsman', 'archer', 'manatarms', 'crossbow'], armor: 2 },
+  barracks:   { name: 'Barracks',    size: 3, hp: 800,  sight: 5, cost: { wood: 150 }, buildTime: 30, trains: ['watchman', 'swordsman', 'archer', 'manatarms', 'crossbow'], armor: 2 },
   // production: one worker (villager); takes inputs from stock, a cart brings the output to the nearest Storehouse/Town Center
   mill:       { name: 'Mill',        size: 2, hp: 400, sight: 3, cost: { wood: 100, stone: 20 }, buildTime: 25, armor: 2, prod: { in: { wheat: 2 }, out: { flour: 1 }, time: 10 } },
   bakery:     { name: 'Bakery',      size: 2, hp: 400, sight: 3, cost: { wood: 80, stone: 30 },  buildTime: 25, armor: 2, prod: { in: { flour: 1 }, out: { bread: 2 }, time: 10 } },
@@ -78,7 +79,10 @@ export const INTERACT = 0.6;       // tiles: how close a villager must be to gat
 // anywhere you have explored (big jumps). Buildings not listed claim TERRITORY_DEFAULT.
 export const TERRITORY = { towncenter: 10, storehouse: 7, chapel: 5, tower: 4, farm: 2, marker: 5 };
 export const TERRITORY_DEFAULT = 3;
-export const HOUSE_TERRITORY = [3, 4, 5];           // hut, citizen house, townhouse
+export const HOUSE_TERRITORY = [3, 4, 5];
+// Watchmen patrolling between two Watch Towers claim a corridor: tower land radius on both sides of
+// the line between them. Towers at most maxDist apart; the corridor lapses `lapse` s after the last watchman.
+export const PATROL = { maxDist: 20, lapse: 30 };           // hut, citizen house, townhouse
 export const TC_GROWTH = { per: 13, max: 8 };       // Town Center radius +1 per 13 residents (up to +8)
 export const FREE_PLACE = ['towncenter', 'storehouse', 'tower'];
 

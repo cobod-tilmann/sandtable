@@ -1,6 +1,6 @@
 // Anno-style economy: territory, residents in houses, consumption, taxes, house upgrades.
 // Runs inside sim.update(); no DOM access.
-import { HOUSE_TERRITORY, TC_GROWTH, HUT_BUFFER, MAP_W, MAP_H, BUILDINGS, TERRITORY, TERRITORY_DEFAULT, FREE_PLACE, HOUSE_TIERS, CONSUME, GROW_TIME, LEAVE_TIME, UPGRADE_TIME, PROD_BUFFER, CART_SPEED, CART_RANGE, IN_CAP, ROUTE_RANGE, FETCH_MAX } from './config.js';
+import { PATROL, HOUSE_TERRITORY, TC_GROWTH, HUT_BUFFER, MAP_W, MAP_H, BUILDINGS, TERRITORY, TERRITORY_DEFAULT, FREE_PLACE, HOUSE_TIERS, CONSUME, GROW_TIME, LEAVE_TIME, UPGRADE_TIME, PROD_BUFFER, CART_SPEED, CART_RANGE, IN_CAP, ROUTE_RANGE, FETCH_MAX } from './config.js';
 import { findPath } from './path.js';
 
 const N = MAP_W * MAP_H;
@@ -28,6 +28,22 @@ export function computeTerritory(state) {
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
       const i = y * MAP_W + x;
       if (t[i] === -1 && Math.hypot(x + 0.5 - cx, y + 0.5 - cy) <= r) t[i] = b.owner;
+    }
+  }
+  // patrol corridors (after buildings: first claim wins)
+  for (const c of Object.values(state.corridors || {})) {
+    const a = state.byId.get(c.a), b = state.byId.get(c.b);
+    if (!a || !b) continue;
+    const r = TERRITORY.tower;
+    const [ax, ay] = [a.tx + a.size / 2, a.ty + a.size / 2], [bx, by] = [b.tx + b.size / 2, b.ty + b.size / 2];
+    const x0 = Math.max(0, Math.floor(Math.min(ax, bx) - r)), x1 = Math.min(MAP_W - 1, Math.floor(Math.max(ax, bx) + r));
+    const y0 = Math.max(0, Math.floor(Math.min(ay, by) - r)), y1 = Math.min(MAP_H - 1, Math.floor(Math.max(ay, by) + r));
+    const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy || 1;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const px = x + 0.5, py = y + 0.5;
+      const k = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / L2));
+      const i = y * MAP_W + x;
+      if (t[i] === -1 && Math.hypot(px - (ax + k * dx), py - (ay + k * dy)) <= r) t[i] = c.owner;
     }
   }
   state.territoryDirty = false;
@@ -65,7 +81,29 @@ export function updateEconomy(state, dt) {
   if (state.econT > 0) return;
   state.econT += ECON_STEP;
   for (let p = 0; p < state.players.length; p++) tickPlayer(state, p, ECON_STEP);
+  updateCorridors(state);
 }
+
+// Corridors exist while watchmen patrol them; they lapse PATROL.lapse seconds after the last one.
+function updateCorridors(state) {
+  const cs = state.corridors || (state.corridors = {});
+  for (const u of state.ents) {
+    if (u.type !== 'watchman' || u.dead || !u.task) continue;
+    const t = u.task.k === 'patrol' ? u.task : u.task.resume && u.task.resume.k === 'patrol' ? u.task.resume : null;
+    if (!t) continue;
+    const key = t.a < t.b ? t.a + '-' + t.b : t.b + '-' + t.a;
+    if (!cs[key]) { cs[key] = { a: Math.min(t.a, t.b), b: Math.max(t.a, t.b), owner: u.owner }; state.territoryDirty = true; }
+    cs[key].seen = state.time;
+  }
+  for (const [key, c] of Object.entries(cs)) {
+    const a = state.byId.get(c.a), b = state.byId.get(c.b);
+    if (!a || !b || a.dead || b.dead || state.time - (c.seen || 0) > PATROL.lapse) {
+      delete cs[key]; state.territoryDirty = true;
+      state.events.push({ type: 'corridorLost', owner: c.owner });
+    }
+  }
+}
+export const corridorsOf = (state, towerId) => Object.values(state.corridors || {}).filter(c => c.a === towerId || c.b === towerId);
 
 export function chapelNear(state, b) {
   const R = BUILDINGS.chapel ? BUILDINGS.chapel.service : 0;

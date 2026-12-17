@@ -1,6 +1,6 @@
 // Entry point: game loop, camera, selection & command handling, save/load, menus.
 import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, BUILD_MENU, TILE_RES, PLAYER_COLORS, HOUSE_TIERS, GOALS, RES_ICON, JOBS, BUILD_GROUPS } from './config.js';
-import { houseInfo, inputsOf, outputOf, supplierCandidates, linkedSuppliers, toggleRoute, routesOf } from './economy.js';
+import { houseInfo, inputsOf, outputOf, supplierCandidates, linkedSuppliers, toggleRoute, routesOf, corridorsOf } from './economy.js';
 import { idx } from './map.js';
 import * as S from './sim.js';
 import { aiUpdate } from './ai.js';
@@ -8,11 +8,11 @@ import { createRenderer } from './render.js';
 import { attachInput } from './input.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.2.7';
+const VERSION = 'v0.2.8';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
-const ICON = { villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', marker: '🚩', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
-const JOB_ICON = { Farmer: '🧑‍🌾', Logger: '🪓', Miner: '⛏️', Miller: '🌀', Baker: '🧑‍🍳', Smith: '🔨', Shepherd: '🐑', Weaver: '🧵' };
+const ICON = { watchman: '💂', villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', marker: '🚩', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
+const JOB_ICON = { Watchman: '💂',  Farmer: '🧑‍🌾', Logger: '🪓', Miner: '⛏️', Miller: '🌀', Baker: '🧑‍🍳', Smith: '🔨', Shepherd: '🐑', Weaver: '🧵' };
 const NEED_ICON = { food: '🍖', bread: '🍞', cloth: '🧶', chapel: '⛪', wood: '🪵', tools: '🛠️', full: '' };
 const RES_NAME = { 1: 'Trees', 2: 'Gold mine', 3: 'Stone', 4: 'Berry bush', 5: 'Iron deposit' };
 
@@ -92,6 +92,16 @@ function onTap(sx, sy) {
   let mine = ownUnits();
   const now = performance.now();
 
+  if (sel.mode === 'patrol') {
+    const b = hit.building;
+    if (!b || b.owner !== 0 || b.type !== 'tower' || !b.done) { ui.toast('Tap one of your Watch Towers'); return; }
+    if (!sel.patrolFirst) { sel.patrolFirst = b.id; ui.toast('Now tap the second tower'); return; }
+    const err = S.cmdPatrol(state, [...sel.selected], sel.patrolFirst, b.id);
+    if (err) { ui.toast(err); sel.patrolFirst = null; return; }
+    sel.mode = null; sel.patrolFirst = null;
+    ui.toast('💂 Patrolling – the land between the towers is yours while they keep watch');
+    return;
+  }
   if (sel.mode === 'routes') {
     const c = state.byId.get(sel.routeFor);
     const b = hit.building;
@@ -224,6 +234,11 @@ function buildPanel() {
       ],
     }, `place|${sel.placing}|${sel.placed}|${sel.ghost ? sel.ghost.tx + ',' + sel.ghost.ty + sel.ghost.ok : ''}`);
   }
+  if (sel.mode === 'patrol') {
+    return ui.setPanel({ icon: '🔁', title: 'Patrol route', sub: sel.patrolFirst ? 'Tap the second Watch Tower (max 20 tiles away)' : 'Tap the first Watch Tower',
+      note: 'Watchmen walk between the towers; the land along the way (4 tiles each side) is yours while they patrol.',
+      buttons: [{ icon: '✕', label: 'Cancel', onClick: () => { sel.mode = null; sel.patrolFirst = null; } }] }, 'patrol|' + sel.patrolFirst);
+  }
   if (sel.mode === 'routes') {
     const c = state.byId.get(sel.routeFor);
     if (!c) { sel.mode = null; return; }
@@ -254,7 +269,7 @@ function buildPanel() {
     const counts = {};
     for (const u of es) counts[u.type] = (counts[u.type] || 0) + 1;
     const types = Object.keys(counts);
-    const title = es.length === 1 ? UNITS[first.type].name : types.map(t => `${counts[t]} ${UNITS[t].name}${counts[t] > 1 ? 's' : ''}`).join(', ');
+    const title = es.length === 1 ? UNITS[first.type].name : types.map(t => `${counts[t]} ${counts[t] > 1 ? plural(UNITS[t].name) : UNITS[t].name}`).join(', ');
     let sub = own ? taskText(first) : 'Enemy';
     const assigned = own ? es.filter(u => S.jobOf(state, u)) : [];
     const freeVills = es.filter(u => u.type === 'villager' && !S.jobOf(state, u));
@@ -262,13 +277,13 @@ function buildPanel() {
     if (own && es.length === 1 && assigned.length) {
       const job = S.jobOf(state, first), place = state.byId.get(first.task.id);
       title2 = job; icon = JOB_ICON[job] || icon;
-      sub = `🔒 Assigned to ${place ? BUILDINGS[place.type].name : 'a building'}`;
+      sub = job === 'Watchman' ? '🔒 Patrolling between two Watch Towers' : `🔒 Assigned to ${place ? BUILDINGS[place.type].name : 'a building'}`;
     } else if (own && assigned.length) sub = `🔒 ${assigned.length} assigned, ${es.length - assigned.length} free`;
     if (es.length === 1 && first.type === 'villager' && first.carry.n) sub += ` · carrying ${first.carry.n} ${first.carry.res}`;
     const buttons = [];
     if (own && assigned.length) {
       buttons.push({ icon: '🔓', label: assigned.length > 1 ? `Release ${assigned.length}` : 'Release', onClick: () => { S.cmdStop(state, assigned.map(u => u.id)); ui.toast(`🔓 Released – ${assigned.length > 1 ? 'they are' : 'the villager is'} free for new orders`); } });
-      if (es.length === 1) buttons.push({ icon: '📍', label: 'Workplace', onClick: () => { const p = state.byId.get(first.task.id); if (p) { select([p.id]); centerOn(...S.centerOf(p)); } } });
+      if (es.length === 1 && first.task.id) buttons.push({ icon: '📍', label: 'Workplace', onClick: () => { const p = state.byId.get(first.task.id); if (p) { select([p.id]); centerOn(...S.centerOf(p)); } } });
     }
     if (own) {
       if (freeVills.length) {
@@ -285,7 +300,8 @@ function buildPanel() {
           buttons.push({ icon: g.icon, label: g.label, cls: 'group', disabled: !any, onClick: () => { sel.buildGroup = g.id; } });
         }
       }
-      if (types.some(t => UNITS[t].military)) buttons.push({ icon: '⚔️', label: 'Attack move', onClick: () => { sel.mode = 'amove'; } });
+      if (es.some(u => u.type === 'watchman' && !S.jobOf(state, u))) buttons.push({ icon: '🔁', label: 'Patrol', onClick: () => { sel.selected = new Set(es.filter(u => u.type === 'watchman' && !S.jobOf(state, u)).map(u => u.id)); sel.mode = 'patrol'; sel.patrolFirst = null; } });
+      if (es.some(u => UNITS[u.type].military && !S.jobOf(state, u))) buttons.push({ icon: '⚔️', label: 'Attack move', onClick: () => { sel.mode = 'amove'; } });
       if (es.length > assigned.length) buttons.push({ icon: '✋', label: 'Stop', onClick: () => S.cmdStop(state, es.filter(u => !S.jobOf(state, u)).map(e => e.id)) });
     }
     const hp = es.length === 1 ? [first.hp, S.maxHp(first)] : null;
@@ -316,6 +332,7 @@ function buildPanel() {
     note = `Needs: ${needs}${up}`;
   }
   else if (own && b.type === 'marker') sub = 'Claims land within 5 tiles';
+  else if (own && b.type === 'tower' && b.done) { const n = corridorsOf(state, b.id).length; sub = n ? `💂 ${n} patrol route${n > 1 ? 's' : ''} from here` : 'No patrols – select Watchmen and tap 🔁 Patrol'; }
   else if (own && def.pop) sub = `+${def.pop} population`;
   else if (own && def.dropoff) sub = 'Villagers drop off resources here';
   if (own && b.done && b.type === 'farm') {
@@ -369,6 +386,9 @@ function buildPanel() {
     `b|${b.id}|${b.resow}|${b.crop}|${routesOf(b).join(',')}|${S.activeWorkers(state, b).length}|${S.activeFarmer(state, b) ? 1 : 0}|${sub}|${note}|${Math.ceil(b.hp)}|${b.queue.map(q => q.type + Math.floor(q.t / UNITS[q.type].time * 20)).join(',')}|${affordSig}`);
 }
 
+// Men-at-Arms, Watchmen, Crossbowmen, Villagers ...
+const plural = n => n === 'Man-at-Arms' ? 'Men-at-Arms' : /man$/.test(n) ? n.replace(/man$/, 'men') : n + 's';
+
 function taskText(u) {
   const t = u.task;
   if (!t) return 'Idle';
@@ -399,6 +419,7 @@ function confirmPlace() {
 function handleEvents() {
   for (const ev of state.events) {
     if (ev.type === 'attacked') { ui.toast('⚠️ You are under attack!', 'bad'); alert = { x: ev.x, y: ev.y, until: performance.now() + 6000 }; vibrate(80); }
+    else if (ev.type === 'corridorLost' && ev.owner === 0) ui.toast('💂 A patrol corridor lapsed – no watchmen on that route');
     else if (ev.type === 'townGrew' && ev.owner === 0) ui.toast(`🏘️ Your town grew – Town Center land radius now ${ev.radius}`);
     else if (ev.type === 'houseUp' && ev.owner === 0) ui.toast(`⬆️ A house became a ${HOUSE_TIERS[ev.tier].name}`);
     else if (ev.type === 'provoked') ui.toast('⚔️ You attacked – the enemy will fight back now', 'bad');
@@ -522,6 +543,7 @@ const HELP = `
 <li><b>Lumberjack Hut</b>: two villagers become loggers (1.5× faster, carry 15) and fell trees within 6 tiles; its cart takes the wood to the storehouse or a linked Toolmaker.</li>
 <li><b>Assigned villagers are locked</b> (🔒): farmers and workers ignore orders until you tap 🔓 Release in their panel or the building's. They wear their job's clothes.</li>
 <li>A supplier with several linked receivers takes turns delivering to them; if one is full on arrival, the load goes to the storehouse.</li>
+<li><b>Watchmen</b> (Barracks): select them, tap 🔁 Patrol and two Watch Towers up to 20 tiles apart. While they patrol, the land along the route (4 tiles each side) is yours; it lapses 30 s after the last watchman leaves. Buildings keep their own land.</li>
 <li>Iron is dug by an <b>Iron Mine</b> built touching an iron deposit. Men-at-Arms and Crossbowmen need 🛠️ tools.</li>
 <li><b>Townhouses</b>: Citizen houses upgrade when you have 🧶 cloth (Sheep Farm → Weaver), a ⛪ Chapel within 10 tiles, plus 40 wood and 2 tools. Patricians pay the most taxes.</li>
 <li>💤 jumps to idle villagers, ⚔️ selects your army, 🏰 your Town Center.</li>

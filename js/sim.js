@@ -1,6 +1,6 @@
 // Game simulation: state, entities, commands and the per-frame update.
 // No DOM access here, so it can also run headless (node) for testing.
-import { JOBS, HUT_BUFFER, IN_CAP, GOALS, MAP_W, MAP_H, UNITS, BUILDINGS, TILE_RES, R, CARRY, FARM_RATE, START_RES, POP_MAX, INTERACT, HELP_RADIUS, RES_TYPES } from './config.js';
+import { PATROL, JOBS, HUT_BUFFER, IN_CAP, GOALS, MAP_W, MAP_H, UNITS, BUILDINGS, TILE_RES, R, CARRY, FARM_RATE, START_RES, POP_MAX, INTERACT, HELP_RADIUS, RES_TYPES } from './config.js';
 import { generateMap, passable, idx, inBounds, TC_POS, findNearestResource } from './map.js';
 import { findPath } from './path.js';
 import { updateEconomy, updateProduction, computeTerritory, inTerritory, initHouse, autoLink, deliveryTarget, receive, resourceInRadius } from './economy.js';
@@ -22,7 +22,7 @@ export function newGame(seed = (Math.random() * 1e9) | 0, { aiMode = 'aggressive
     fogT: 0, checkT: 0,
     winner: -1,
     aiMode, provoked: false, goal,
-    territoryDirty: true, carts: [],
+    territoryDirty: true, carts: [], corridors: {},
     events: [], dirtyTiles: [],
     ai: null,
   };
@@ -365,7 +365,9 @@ export const workerSlots = b => BUILDINGS[b.type].workers || 1;
 // A villager's job while assigned to a field or building (null = free). Assigned villagers are
 // "locked" in the UI: they ignore normal orders until released.
 export function jobOf(state, u) {
-  if (u.type !== 'villager' || !u.task) return null;
+  if (!u.task) return null;
+  if (u.type === 'watchman') return u.task.k === 'patrol' || (u.task.k === 'attack' && u.task.resume && u.task.resume.k === 'patrol') ? 'Watchman' : null;
+  if (u.type !== 'villager') return null;
   if (u.task.k === 'farm') return 'Farmer';
   if (u.task.k === 'work') { const b = get(state, u.task.id); return b ? JOBS[b.type] || 'Worker' : null; }
   return null;
@@ -393,6 +395,20 @@ export function cmdWork(state, ids, bid) {
   if (waiting.length) cmdMove(state, waiting.map(v => v.id), cx, cy + b.size / 2 + 0.6);
   return waiting.length;
 }
+
+// Watchmen walk back and forth between two of their owner's Watch Towers.
+export function cmdPatrol(state, ids, aId, bId) {
+  const a = get(state, aId), b = get(state, bId);
+  if (!a || !b || a === b || a.type !== 'tower' || b.type !== 'tower' || !a.done || !b.done) return 'Pick two finished Watch Towers';
+  const d = Math.hypot(a.tx - b.tx, a.ty - b.ty);
+  if (d > PATROL.maxDist) return `Those towers are ${Math.round(d)} tiles apart – at most ${PATROL.maxDist}`;
+  const ws = clearQueues(units(state, ids)).filter(u => u.type === 'watchman' && u.owner === a.owner);
+  if (!ws.length) return 'Only Watchmen can patrol';
+  ws.forEach((u, i) => { u.task = { k: 'patrol', a: a.id, b: b.id, leg: i % 2 }; u.path = null; });
+  state.territoryDirty = true;
+  return null;
+}
+export const corridorKey = (a, b) => a < b ? a + '-' + b : b + '-' + a;
 
 // The villager currently working a field (or heading to it), if any.
 export function activeFarmer(state, f) {
@@ -590,6 +606,20 @@ function updateUnit(state, u, dt) {
       const r = approach(state, u, { x: Math.floor(t.x), y: Math.floor(t.y), w: 1, h: 1 }, 0, dt);
       if (r === 'arrived') { if (stepTowards(u, t.x, t.y, dt)) u.task = null; }
       else if (r === 'fail') u.task = null;
+      break;
+    }
+    case 'patrol': {
+      const a = get(state, t.a), b = get(state, t.b);
+      if (!a || !b || a.dead || b.dead) { u.task = null; break; }
+      u.scan -= dt;
+      if (u.scan <= 0 && !atPeace(state)) {
+        u.scan = 0.4;
+        const enemy = findEnemy(state, u, def.sight, false);
+        if (enemy) { u.task = { k: 'attack', id: enemy.id, resume: t }; u.path = null; break; }
+      }
+      const target = t.leg ? b : a;
+      const r = approach(state, u, rectOf(target), 1.2, dt);
+      if (r !== 'moving') { t.leg = t.leg ? 0 : 1; u.path = null; }
       break;
     }
     case 'amove': {
