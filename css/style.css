@@ -140,3 +140,9 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
   #panel { left: auto; width: min(430px, 60%); border-left: 1px solid var(--line); border-top-left-radius: 12px; }
   .cmd { min-height: 48px; }
 }
+
+/* our own gold coin – iOS draws the 🪙 emoji in silver */
+.coin { display: inline-block; width: 0.95em; height: 0.95em; border-radius: 50%; vertical-align: -0.12em; flex: none;
+  background: radial-gradient(circle at 35% 30%, #fff6b0 0 12%, #ffd23a 30%, #e3a312 62%, #a86a00 100%);
+  box-shadow: inset 0 0 0 0.09em #b77a06, inset 0 0 0 0.17em #ffd84d; }
+.sel-icon .coin, .cmd-icon .coin { width: 0.9em; height: 0.9em; }

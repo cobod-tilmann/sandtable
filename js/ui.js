@@ -83,7 +83,7 @@ export function initUI() {
 
   function toast(msg, kind = '') {
     const t = $('toast');
-    t.textContent = msg;
+    setText(t, msg);
     t.className = 'show ' + kind;
     clearTimeout(toastT);
     toastT = setTimeout(() => { t.className = ''; }, 2200);
@@ -91,7 +91,7 @@ export function initUI() {
 
   function showOverlay(html) {
     const o = $('overlay');
-    o.querySelector('.card').innerHTML = html;
+    o.querySelector('.card').innerHTML = coinHtml(html);
     o.classList.remove('hidden');
     return o;
   }
@@ -104,9 +104,22 @@ export function initUI() {
 function el(tag, cls, text) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
-  if (text !== undefined) e.textContent = text;
+  if (text !== undefined) setText(e, text);
   return e;
 }
+
+// like textContent, but shows our gold coin in place of 🪙 (silver on iOS)
+const COIN = '🪙';
+export function setText(e, text) {
+  text = String(text);
+  if (!text.includes(COIN)) { e.textContent = text; return; }
+  e.textContent = '';
+  text.split(COIN).forEach((part, i) => {
+    if (i) { const c = document.createElement('span'); c.className = 'coin'; e.append(c); }
+    if (part) e.append(part);
+  });
+}
+export const coinHtml = html => html.split(COIN).join('<span class="coin"></span>');
 
 export function costText(cost) {
   return Object.entries(cost).map(([k, v]) => RES_ICON[k] + v).join(' ');

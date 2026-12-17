@@ -8,7 +8,7 @@ import { createRenderer, towersInReach } from './render.js';
 import { attachInput } from './input.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.2.17';
+const VERSION = 'v0.2.18';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { watchman: '💂', villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', marker: '🚩', fishery: '🎣', butcher: '🔪', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
@@ -373,7 +373,7 @@ function buildPanel() {
     const workers = S.activeWorkers(state, b), slots = S.workerSlots(b);
     sub = `👷 ${workers.length}/${slots} · ` + sub;
     if (def.fish) note = `The fisher rows out to spots with fish within ${def.fish.radius} tiles and moves on when a spot is fished out (it recovers slowly) · fish stored ${Math.floor(b.out || 0)} · delivers to: ${targets.length ? targets.join(', ') : 'storehouse'}`;
-    if (def.gather) note = `${JOBS[b.type]}s ${b.type === 'lumberjack' ? 'fell trees' : 'dig ' + outputOf(b)} within ${def.gather.radius} tiles, ${def.gather.rateMul}× faster than villagers` + (out ? ` · wood stored ${Math.floor(b.out || 0)} · delivers to: ${targets.length ? targets.join(', ') + ' (storehouse when full)' : 'storehouse'}` : '');
+    if (def.gather) note = `${JOBS[b.type]}s ${b.type === 'lumberjack' ? 'fell trees' : 'dig ' + outputOf(b)} within ${def.gather.radius} tiles, ${def.gather.rateMul}× faster than villagers` + (out ? ` · ${outputOf(b)} stored ${Math.floor(b.out || 0)} · delivers to: ${targets.length ? targets.join(', ') + ' (storehouse when full)' : 'storehouse'}` : '');
     if (workers.length) buttons.push({ icon: '🔓', label: 'Release', onClick: () => { S.cmdStop(state, workers.map(w => w.id)); ui.toast(`🔓 ${workers.length} worker${workers.length > 1 ? 's' : ''} released`); } });
     if (workers.length < slots) buttons.push({ icon: '👷', label: 'Get worker', onClick: () => {
       const [cx, cy] = S.centerOf(b);

@@ -422,8 +422,16 @@ function drawCart(c, cart, now) {
   c.restore();
   if (cart.n > 0) {
     c.font = '9px -apple-system, "Apple Color Emoji", sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
-    c.fillText(RES_ICON[cart.good] || '', x - 1, y - 14);
+    iconText(c, RES_ICON[cart.good] || '', x - 1, y - 14, 4);
   }
+}
+// fillText for icons, with our own gold coin in place of 🪙 (silver on iOS)
+function iconText(c, s, x, y, r) {
+  if (s !== RES_ICON.gold) { c.fillText(s, x, y); return; }
+  const g = c.createRadialGradient(x - r * 0.3, y - r * 0.4, r * 0.1, x, y, r);
+  g.addColorStop(0, '#fff6b0'); g.addColorStop(0.35, '#ffd23a'); g.addColorStop(0.75, '#e3a312'); g.addColorStop(1, '#a86a00');
+  c.fillStyle = g; c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = '#b77a06'; c.lineWidth = Math.max(0.7, r * 0.18); c.beginPath(); c.arc(x, y, r * 0.68, 0, Math.PI * 2); c.stroke();
 }
 function bubble(c, x, y, icon, now) {
   const bob = Math.sin(now / 300 + x) * 1.5;
@@ -432,7 +440,7 @@ function bubble(c, x, y, icon, now) {
   c.beginPath(); c.moveTo(x - 3, y + 7 + bob); c.lineTo(x, y + 12 + bob); c.lineTo(x + 3, y + 7 + bob); c.fill();
   c.font = '11px -apple-system, "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
   c.textAlign = 'center'; c.textBaseline = 'middle';
-  c.fillText(icon, x, y + bob + 0.5);
+  iconText(c, icon, x, y + bob + 0.5, 5);
 }
 
 // Territory: tinted while placing a building, dashed border in the owner's colour (explored tiles only).
@@ -801,7 +809,7 @@ function drawBuilding(c, b, now) {
     c.fillStyle = '#f3e6c4'; c.strokeStyle = '#5a4026'; c.lineWidth = 1.2;
     c.beginPath(); c.arc(sx, sy, 6.5, 0, Math.PI * 2); c.fill(); c.stroke();
     c.font = '8px -apple-system, "Apple Color Emoji", "Segoe UI Emoji", sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
-    c.fillText(sign, sx, sy + 0.5);
+    iconText(c, sign, sx, sy + 0.5, 4);
   }
   if (!b.done) {
     c.strokeStyle = '#6b4a2b'; c.lineWidth = 1.5;
