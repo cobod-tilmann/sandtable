@@ -8,7 +8,7 @@ import { createRenderer } from './render.js';
 import { attachInput } from './input.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.2.11';
+const VERSION = 'v0.2.12';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { watchman: '💂', villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', marker: '🚩', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
@@ -444,7 +444,31 @@ function vibrate(ms) { try { navigator.vibrate && navigator.vibrate(ms); } catch
 
 // ---------- loop ----------
 let last = performance.now(), hudT = 0, miniT = 0, saveT = 0;
+// The loop must never die: an error is shown on screen (so it can be reported) and the game pauses.
+let lastError = null;
 function frame(now) {
+  try { tick(now); }
+  catch (e) { reportError(e); }
+  requestAnimationFrame(frame);
+}
+function reportError(e) {
+  console.error(e);
+  const msg = `${e && e.message || e}\n${(e && e.stack || '').split('\n').slice(0, 4).join('\n')}`;
+  if (lastError === msg) return;
+  lastError = msg;
+  running = false;
+  const o = ui.showOverlay(`<h2>Something went wrong</h2>
+    <p class="ver">The game is paused. Please send a screenshot of this to fix it.</p>
+    <pre class="err">${VERSION} · game time ${state ? Math.floor(state.time) : 0}s\n${msg.replace(/</g, '&lt;')}</pre>
+    <button data-a="resume" class="primary">Try to continue</button>
+    <button data-a="menu" class="small">Menu</button>`);
+  o.querySelector('[data-a=resume]').addEventListener('click', () => { ui.hideOverlay(); running = true; last = performance.now(); });
+  o.querySelector('[data-a=menu]').addEventListener('click', () => openMenu());
+}
+window.addEventListener('error', e => reportError(e.error || e.message));
+window.addEventListener('unhandledrejection', e => reportError(e.reason));
+
+function tick(now) {
   const rdt = Math.min(0.1, (now - last) / 1000);
   last = now;
   if (state) {
@@ -475,7 +499,6 @@ function frame(now) {
     }
     if (miniT <= 0) { miniT = 0.3; R.drawMinimap(state, cam, alert && alert.until > now ? alert : null); }
   }
-  requestAnimationFrame(frame);
 }
 
 // ---------- game lifecycle ----------
@@ -681,10 +704,15 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
     reg.update().catch(() => {});
     document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
   }).catch(e => console.warn('SW registration failed', e));
-  let reloading = false;
+  // A new version is ready: never reload by itself mid-game (that can hang a home-screen app on iOS).
+  // Show a button instead; the game is saved first, then the page reloads when the player taps it.
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!hadController || reloading) return;
-    reloading = true;
+    if (!hadController) return;
+    const btn = document.getElementById('btn-update');
+    btn.hidden = false;
+    ui.toast('⬆️ A new version is ready – tap ⬆️ in the top bar to restart (your game is saved)');
+  });
+  document.getElementById('btn-update').addEventListener('click', () => {
     autosave();
     try { sessionStorage.setItem('sandtable.updated', '1'); } catch (e) { /* ignore */ }
     location.reload();

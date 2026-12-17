@@ -31,6 +31,8 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 .res.warn b { color: #ff6b5a; }
 #clock { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; margin-left: 2px; }
 #btn-menu { font-size: 20px; padding: 2px 8px; }
+#btn-update { font-size: 18px; padding: 2px 6px; background: #2e7d32; border-radius: 8px; }
+#btn-update[hidden] { display: none; }
 #goods { flex-basis: 100%; display: flex; gap: 10px; font-size: 11px; color: var(--muted); padding-top: 1px; }
 #goods span { display: flex; align-items: center; gap: 2px; }
 #goods b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -122,6 +124,7 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 .card button.go { background: #2e7d32; font-weight: 600; margin-top: 6px; }
 .card button.small { font-size: 13px; padding: 10px; }
 .card button small { font-size: 12px; opacity: 0.8; font-weight: 400; }
+.card pre.err { text-align: left; white-space: pre-wrap; word-break: break-word; font-size: 11px; background: rgba(0,0,0,0.4); padding: 8px; border-radius: 8px; color: #ffb4a8; user-select: text; -webkit-user-select: text; }
 .help { text-align: left; padding-left: 18px; margin: 0; color: #ddd8cc; }
 .help li { margin-bottom: 8px; }
 
