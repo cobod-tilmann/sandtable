@@ -1,6 +1,7 @@
 // Anno-style economy: territory, residents in houses, consumption, taxes, house upgrades.
 // Runs inside sim.update(); no DOM access.
-import { NEED_GOODS, PATROL, HOUSE_TERRITORY, TC_GROWTH, HUT_BUFFER, MAP_W, MAP_H, BUILDINGS, TERRITORY, TERRITORY_DEFAULT, FREE_PLACE, HOUSE_TIERS, CONSUME, GROW_TIME, LEAVE_TIME, UPGRADE_TIME, PROD_BUFFER, CART_SPEED, CART_RANGE, IN_CAP, ROUTE_RANGE, FETCH_MAX } from './config.js';
+import { NEED_GOODS, PATROL, HOUSE_TERRITORY, TC_GROWTH, HUT_BUFFER, MAP_W, MAP_H, BUILDINGS, TERRITORY, TERRITORY_DEFAULT, FREE_PLACE, HOUSE_TIERS, CONSUME, GROW_TIME, LEAVE_TIME, UPGRADE_TIME, PROD_BUFFER, CART_SPEED, CART_RANGE, IN_CAP, ROUTE_RANGE, FETCH_MAX, ROAD } from './config.js';
+import { passable } from './map.js';
 import { findPath } from './path.js';
 import { speedAt, tread } from './roads.js';
 
@@ -373,10 +374,32 @@ export function nearestStore(state, b) {
   return bd <= CART_RANGE ? best : null;
 }
 
-function sendCart(state, b, kind, target, good, n) {
+// Carts leave from the side of the building that gives the quickest trip (usually where a road
+// touches it), not from its middle.
+export function exitRoute(state, b, target) {
+  const goal = { x: target.tx, y: target.ty, w: target.size, h: target.size, adjacent: true };
+  const m = state.map;
+  let best = null;
+  for (let y = b.ty - 1; y <= b.ty + b.size; y++) for (let x = b.tx - 1; x <= b.tx + b.size; x++) {
+    const edge = x === b.tx - 1 || x === b.tx + b.size || y === b.ty - 1 || y === b.ty + b.size;
+    const corner = (x === b.tx - 1 || x === b.tx + b.size) && (y === b.ty - 1 || y === b.ty + b.size);
+    if (!edge || corner || !passable(m, x, y)) continue;
+    const { path } = findPath(m, x + 0.5, y + 0.5, goal);
+    let t = 0, px = x + 0.5, py = y + 0.5;
+    for (const [qx, qy] of path) { t += Math.hypot(qx - px, qy - py) * (m.road[Math.floor(qy) * MAP_W + Math.floor(qx)] ? 1 : 1 / ROAD.offroad); px = qx; py = qy; }
+    if (m.road[y * MAP_W + x]) t -= 1.5;            // a cart loads at the road if there is one
+    if (!best || t < best.t) best = { t, x: x + 0.5, y: y + 0.5, path };
+  }
+  if (best) return best;
   const [fx, fy] = center(b);
-  const { path } = findPath(state.map, fx, fy, { x: target.tx, y: target.ty, w: target.size, h: target.size, adjacent: true });
-  const cart = { id: state.nextId++, kind, owner: b.owner, from: b.id, to: target.id, x: fx, y: fy + b.size / 2 - 0.2, path, back: false, good, n };
+  return { x: fx, y: fy + b.size / 2 - 0.2, path: findPath(m, fx, fy, goal).path };
+}
+
+export const CORNER = 0.3; // tiles: how early movers turn towards the next waypoint
+
+function sendCart(state, b, kind, target, good, n) {
+  const { x, y, path } = exitRoute(state, b, target);
+  const cart = { id: state.nextId++, kind, owner: b.owner, from: b.id, to: target.id, x, y, path, back: false, good, n };
   b.cart = cart.id;
   if (kind === 'fetch') { b.incoming = b.incoming || {}; b.incoming[good] = (b.incoming[good] || 0) + n; }
   state.carts.push(cart);
@@ -443,6 +466,7 @@ export function updateProduction(state, dt) {
     while (c.path.length && budget > 0) {
       const [px, py] = c.path[0];
       const d = Math.hypot(px - c.x, py - c.y), v = CART_SPEED * speedAt(state.map, c.x, c.y);
+      if (d < CORNER && c.path.length > 1) { c.path.shift(); continue; }   // start the turn a bit early: rounded bends
       if (d <= v * budget) { c.x = px; c.y = py; c.path.shift(); budget -= d / v; tread(state, c); }
       else { c.face = px >= c.x ? 1 : -1; c.x += (px - c.x) / d * v * budget; c.y += (py - c.y) / d * v * budget; budget = 0; tread(state, c); }
     }

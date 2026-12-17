@@ -9,7 +9,7 @@ import { attachInput } from './input.js';
 import { planRoad, buildRoad, removeRoad, roadCost, roadProblem, pendingRoad, cancelRoadJob } from './roads.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.2.21';
+const VERSION = 'v0.2.22';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { watchman: '💂', villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', marker: '🚩', fishery: '🎣', butcher: '🔪', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };

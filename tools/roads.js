@@ -82,3 +82,23 @@ const walkTime = (s, u, x, y) => { cmdMove(s, [u.id], x, y); return run(s, 60, (
   run(s, 30, () => { n++; if (!s.map.road[Math.floor(u.y) * 64 + Math.floor(u.x)]) off++; return Math.hypot(u.x - x0 - 8.5, u.y - y0 - 8.5) < 0.05; });
   console.log(`L-shaped road: walker off the road ${(100 * off / n).toFixed(0)}% of the trip`);
 }
+{
+  // carts leave from the side where a road touches the building
+  const { exitRoute } = await import('../js/economy.js');
+  const { addBuilding, canPlace } = await import('../js/sim.js');
+  const s = newGame(3, { aiMode: 'friendly' }); s.explored.fill(1); s.noTerritory = true;
+  let spot = null;
+  for (let y = 12; y < 45 && !spot; y++) for (let x = 6; x < 40 && !spot; x++) {
+    if (!canPlace(s, 'mill', x, y, 0, { gap: 2 }) || !canPlace(s, 'storehouse', x + 16, y, 0, { gap: 1 })) continue;
+    let ok = true; for (let k = 0; k <= 18 && ok; k++) for (let dy = -1; dy <= 3 && ok; dy++) if (!passable(s.map, x + k, y + dy) && !(k >= 16)) ok = false;
+    if (ok) spot = [x, y];
+  }
+  const mill = addBuilding(s, 'mill', 0, spot[0], spot[1], true);
+  const store = addBuilding(s, 'storehouse', 0, spot[0] + 16, spot[1], true);
+  const before = exitRoute(s, mill, store);
+  const ms = mill.size;
+  for (let x = mill.tx; x < store.tx; x++) s.map.road[(mill.ty + ms) * 64 + x] = 1;   // road along the bottom, to the storehouse
+  const after = exitRoute(s, mill, store);
+  const side = r => r.y > mill.ty + ms ? 'bottom' : r.y < mill.ty ? 'top' : r.x < mill.tx ? 'left' : 'right';
+  console.log(`cart exit without road: ${side(before)} side | with a road along the bottom: ${side(after)} side, starts on road ${!!s.map.road[Math.floor(after.y) * 64 + Math.floor(after.x)]}`);
+}

@@ -4,7 +4,7 @@ import { ROAD, DEMOLISH, PATROL, JOBS, HUT_BUFFER, IN_CAP, GOALS, MAP_W, MAP_H, 
 import { generateMap, passable, idx, inBounds, TC_POS, findNearestResource } from './map.js';
 import { findPath } from './path.js';
 import { speedAt, tread, updateWear, clearRoadUnder, ensureRoadLayers, layRoad, cancelRoadJob } from './roads.js';
-import { updateEconomy, updateProduction, computeTerritory, inTerritory, initHouse, autoLink, deliveryTarget, receive, resourceInRadius, digCode, DIG_GOOD, outputOf } from './economy.js';
+import { updateEconomy, updateProduction, computeTerritory, inTerritory, initHouse, autoLink, deliveryTarget, receive, resourceInRadius, digCode, DIG_GOOD, outputOf, CORNER } from './economy.js';
 
 const SAVE_VERSION = 2;
 
@@ -685,6 +685,7 @@ function followPath(u, dt) {
   while (u.path.length && budget > 0) {
     const [px, py] = u.path[0];
     const d = Math.hypot(px - u.x, py - u.y);
+    if (d < CORNER && u.path.length > 1) { u.path.shift(); continue; } // start the turn a bit early: rounded bends
     const v = UNITS[u.type].speed * speedAt(state0.map, u.x, u.y), s = v * budget;
     if (d <= s) { u.x = px; u.y = py; u.path.shift(); budget -= d / v; tread(state0, u); }
     else { stepTowards(u, px, py, budget); budget = 0; }
