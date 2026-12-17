@@ -9,7 +9,7 @@ import { attachInput } from './input.js';
 import { planRoad, buildRoad, removeRoad, roadCost, roadProblem } from './roads.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.2.19';
+const VERSION = 'v0.2.20';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { watchman: '💂', villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', marker: '🚩', fishery: '🎣', butcher: '🔪', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
@@ -421,8 +421,23 @@ function buildPanel() {
     b.queue.forEach((q, i) => queue.push({ icon: ICON[q.type], progress: q.t / UNITS[q.type].time, blocked: q.blocked, onClick: () => S.cmdCancelTrain(state, b.id, i) }));
     if (b.queue[0] && b.queue[0].blocked) sub = '⚠️ Population limit – build houses';
   }
+  const lastTC = b.type === 'towncenter' && b.done && !state.ents.some(e => e !== b && !e.dead && e.owner === 0 && e.type === 'towncenter' && e.done);
+  if (own && !lastTC) {
+    // two taps: Demolish, then confirm (resets after 3 s)
+    const armed = sel.demolish === b.id && performance.now() < sel.demolishUntil;
+    const refund = costText(S.demolishRefund(b));
+    buttons.push({ icon: armed ? '⚠️' : '🔨', label: armed ? 'Tap to confirm' : 'Demolish', cls: armed ? 'danger' : '', cost: refund ? '+' + refund : '',
+      onClick: () => {
+        if (!armed) { sel.demolish = b.id; sel.demolishUntil = performance.now() + 3000; setTimeout(() => ui.forcePanel(), 3050); return; }
+        const err = S.cmdDemolish(state, 0, b.id);
+        sel.demolish = null;
+        if (err) return ui.toast(err);
+        ui.toast(`🔨 ${def.name} ${b.done ? 'demolished' : 'cancelled'}${refund ? ' · ' + refund + ' back' : ''}`);
+        select([]);
+      } });
+  }
   return ui.setPanel({ icon: ICON[b.type], title, sub, hp: [b.hp, def.hp], buttons, queue, note, close: deselect },
-    `b|${b.id}|${b.dig}|${b.raise}|${b.resow}|${b.crop}|${routesOf(b).join(',')}|${S.activeWorkers(state, b).length}|${S.activeFarmer(state, b) ? 1 : 0}|${sub}|${note}|${Math.ceil(b.hp)}|${b.queue.map(q => q.type + Math.floor(q.t / UNITS[q.type].time * 20)).join(',')}|${affordSig}`);
+    `b|${sel.demolish === b.id && performance.now() < sel.demolishUntil}|${b.id}|${b.dig}|${b.raise}|${b.resow}|${b.crop}|${routesOf(b).join(',')}|${S.activeWorkers(state, b).length}|${S.activeFarmer(state, b) ? 1 : 0}|${sub}|${note}|${Math.ceil(b.hp)}|${b.queue.map(q => q.type + Math.floor(q.t / UNITS[q.type].time * 20)).join(',')}|${affordSig}`);
 }
 
 // Men-at-Arms, Watchmen, Crossbowmen, Villagers ...
@@ -632,6 +647,7 @@ const HELP = `
 <li>A supplier with several linked receivers takes turns delivering to them; if one is full on arrival, the load goes to the storehouse.</li>
 <li><b>Watchmen</b> (Barracks): select them, tap 🔁 Patrol and two Watch Towers up to 20 tiles apart. While they patrol, the land along the route (4 tiles each side) is yours; it lapses 30 s after the last watchman leaves. Buildings keep their own land.</li>
 <li>A <b>Mine</b> (two miners) digs iron, gold or stone within 5 tiles (switch in its panel if several are in reach) – 1.6× faster than villagers. Iron only comes from mines; gold and stone can also be mined by hand. Men-at-Arms and Crossbowmen need 🛠️ tools.</li>
+<li><b>Demolish</b> 🔨 (in a building's panel, tap twice): a foundation that isn't finished gives its full cost back, a finished building half. Goods stored in it go back to your stock and its workers are free again.</li>
 <li><b>Roads</b> 🛤️ (Town Center or the build menu): tap a start and an end tile, then ✓. Units and carts are 30% slower on open ground and full speed on roads, and they prefer roads. 2 stone per tile. Well-walked ground wears into a dirt path that shows where your people go.</li>
 <li><b>Fish or meat</b> 🐟🥩: Citizens and Patricians need it. A Fishery at a lake sends its fisher out by boat (fished spots recover slowly); a Sheep Farm switched to "For: butcher" supplies a Butcher, which makes meat.</li>
 <li><b>Townhouses</b>: Citizen houses upgrade when you have 🧶 cloth (Sheep Farm → Weaver), a ⛪ Chapel within 10 tiles, plus 40 wood and 2 tools. Patricians pay the most taxes.</li>

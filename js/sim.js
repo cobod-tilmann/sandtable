@@ -4,7 +4,7 @@ import { PATROL, JOBS, HUT_BUFFER, IN_CAP, GOALS, MAP_W, MAP_H, UNITS, BUILDINGS
 import { generateMap, passable, idx, inBounds, TC_POS, findNearestResource } from './map.js';
 import { findPath } from './path.js';
 import { speedAt, tread, updateWear, clearRoadUnder, ensureRoadLayers } from './roads.js';
-import { updateEconomy, updateProduction, computeTerritory, inTerritory, initHouse, autoLink, deliveryTarget, receive, resourceInRadius, digCode, DIG_GOOD } from './economy.js';
+import { updateEconomy, updateProduction, computeTerritory, inTerritory, initHouse, autoLink, deliveryTarget, receive, resourceInRadius, digCode, DIG_GOOD, outputOf } from './economy.js';
 
 const SAVE_VERSION = 2;
 
@@ -263,6 +263,29 @@ export function cmdTrain(state, bid, utype) {
   pay(state, b.owner, def.cost);
   b.queue.push({ type: utype, t: 0 });
   return { ok: true };
+}
+
+// Demolish an own building. A foundation (not finished) refunds its full cost; a finished
+// building refunds half. Goods stored in it go back to stock; queued units are refunded.
+export const demolishRefund = b => Object.fromEntries(Object.entries(BUILDINGS[b.type].cost).map(([k, v]) => [k, Math.floor(b.done ? v / 2 : v)]));
+export function cmdDemolish(state, owner, bid) {
+  const b = get(state, bid);
+  if (!b || b.kind !== 'b' || b.dead || b.owner !== owner) return 'Not your building';
+  if (b.type === 'towncenter' && b.done && !state.ents.some(e => e !== b && !e.dead && e.owner === owner && e.type === 'towncenter' && e.done)) return 'You can\'t demolish your last Town Center';
+  while (b.queue && b.queue.length) cmdCancelTrain(state, bid, b.queue.length - 1);
+  const pl = state.players[owner];
+  for (const [k, v] of Object.entries(demolishRefund(b))) pl.res[k] = (pl.res[k] || 0) + v;
+  if (b.out && BUILDINGS[b.type].prod) { const g = outputOf(b); if (g) pl.res[g] = (pl.res[g] || 0) + Math.floor(b.out); }
+  for (const [k, v] of Object.entries(b.inStock || {})) pl.res[k] = (pl.res[k] || 0) + Math.floor(v);
+  b.out = 0; b.inStock = {};
+  b.hp = 0; b.dead = true;
+  markFootprint(state, b, false);
+  state.territoryDirty = true;
+  // whoever worked, built or farmed there is free again
+  for (const u of state.ents) if (u.kind === 'u' && u.task && (u.task.id === bid || u.task.drop === bid)) { u.task = null; u.path = null; }
+  recountPop(state);
+  state.events.push({ type: 'demolished', owner, building: b.type, x: centerOf(b)[0], y: centerOf(b)[1] });
+  return null;
 }
 
 export function cmdCancelTrain(state, bid, i) {
