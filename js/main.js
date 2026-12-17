@@ -8,7 +8,7 @@ import { createRenderer } from './render.js';
 import { attachInput } from './input.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.2.10';
+const VERSION = 'v0.2.11';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { watchman: '💂', villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', marker: '🚩', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
@@ -553,7 +553,7 @@ const HELP = `
 <li><b>Assigned villagers are locked</b> (🔒): farmers and workers ignore orders until you tap 🔓 Release in their panel or the building's. They wear their job's clothes.</li>
 <li>A supplier with several linked receivers takes turns delivering to them; if one is full on arrival, the load goes to the storehouse.</li>
 <li><b>Watchmen</b> (Barracks): select them, tap 🔁 Patrol and two Watch Towers up to 20 tiles apart. While they patrol, the land along the route (4 tiles each side) is yours; it lapses 30 s after the last watchman leaves. Buildings keep their own land.</li>
-<li>A <b>Mine</b> built touching a deposit digs iron, gold or stone (switch in its panel if it touches several) – much faster than villagers. Iron only comes from mines; gold and stone can also be mined by hand. Men-at-Arms and Crossbowmen need 🛠️ tools.</li>
+<li>A <b>Mine</b> (two miners) built touching a deposit digs iron, gold or stone (switch in its panel if it touches several) – much faster than villagers. Iron only comes from mines; gold and stone can also be mined by hand. Men-at-Arms and Crossbowmen need 🛠️ tools.</li>
 <li><b>Townhouses</b>: Citizen houses upgrade when you have 🧶 cloth (Sheep Farm → Weaver), a ⛪ Chapel within 10 tiles, plus 40 wood and 2 tools. Patricians pay the most taxes.</li>
 <li>💤 jumps to idle villagers, ⚔️ selects your army, 🏰 your Town Center.</li>
 <li>Each field holds one farmer; extra villagers sent to a field take the nearest free one.</li>

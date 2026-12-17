@@ -15,15 +15,16 @@ for (const res of ['gold', 'stone']) {
   const mine = addBuilding(s, 'ironmine', 0, mx, my, true);
   const code = { gold: R.GOLD, stone: R.STONE }[res];
   if (mine.dig !== code) setDig(s, mine, code);
-  const w = spawnUnit(s, 'villager', 0, mx + 2.5, my + 2.5); cmdWork(s, [w.id], mine.id);
+  const w = spawnUnit(s, 'villager', 0, mx + 2.5, my + 2.5), w2 = spawnUnit(s, 'villager', 0, mx + 2.8, my + 2.5);
+  cmdWork(s, [w.id, w2.id], mine.id);
   const r0 = s.players[0].res[res]; run(s, 180);
   const byMine = s.players[0].res[res] - r0;
   // same deposit by hand, 1 villager, storehouse where the mine was
   s = setup();
   const st = addBuilding(s, 'storehouse', 0, mx, my, true);
-  const v = spawnUnit(s, 'villager', 0, mx + 2.5, my + 2.5); cmdGather(s, [v.id], dep.tx, dep.ty);
+  const v = spawnUnit(s, 'villager', 0, mx + 2.5, my + 2.5), v2 = spawnUnit(s, 'villager', 0, mx + 2.8, my + 2.5); cmdGather(s, [v.id, v2.id], dep.tx, dep.ty);
   const h0 = s.players[0].res[res]; run(s, 180);
-  console.log(`${res} in 3 min: mine with 1 miner ${byMine | 0} vs 1 villager by hand ${(s.players[0].res[res] - h0) | 0} | mine digs ${outputOf(mine)}, touches ${touchingDeposits(s, mine).map(c => DIG_GOOD[c]).join('+') || '(other game)'}`);
+  console.log(`${res} in 3 min: mine with 2 miners ${byMine | 0} vs 2 villagers by hand ${(s.players[0].res[res] - h0) | 0} | mine digs ${outputOf(mine)}, touches ${touchingDeposits(s, mine).map(c => DIG_GOOD[c]).join('+') || '(other game)'}`);
 }
 const s = setup(); const tc = s.ents.find(e => e.type === 'towncenter' && e.owner === 0);
 let g = null; for (let y = 20; y < 44 && !g; y++) for (let x = 20; x < 44 && !g; x++) if (canPlace(s, 'house', x, y, 0, { gap: 2 })) g = [x, y];

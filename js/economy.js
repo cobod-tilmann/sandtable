@@ -289,9 +289,13 @@ export function receive(state, b, good, n) {
   else state.players[b.owner].res[good] = (state.players[b.owner].res[good] || 0) + n;
 }
 
-function workerOnSite(state, b) {
-  return state.ents.some(w => w.kind === 'u' && !w.dead && w.task && w.task.k === 'work' && w.task.id === b.id && w.task.ph === 'work');
+// number of workers standing at the building (buildings with several worker slots work faster with more)
+function workersOnSite(state, b) {
+  let n = 0;
+  for (const w of state.ents) if (w.kind === 'u' && !w.dead && w.task && w.task.k === 'work' && w.task.id === b.id && w.task.ph === 'work') n++;
+  return n;
 }
+const workerOnSite = (state, b) => workersOnSite(state, b) > 0;
 const hasWorkers = (state, b) => state.ents.some(w => w.kind === 'u' && !w.dead && w.task && w.task.k === 'work' && w.task.id === b.id);
 
 // any resource tile of `code` within `radius` of the building centre
@@ -376,7 +380,7 @@ export function updateProduction(state, dt) {
       b.pt = 0;
     }
     b.status = 'working'; b.missing = null;
-    b.pt += dt / prod.time;
+    b.pt += dt / prod.time * Math.max(1, workersOnSite(state, b));
     if (b.pt >= 1) {
       b.pt = null;
       if (prod.mine) {
