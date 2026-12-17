@@ -13,8 +13,10 @@ export function rng(seed) {
 
 export const T = { GRASS: 0, WATER: 1 };
 
-// Town center top-left tiles for player 0 and 1 (point-mirrored).
+// Town center top-left tiles for player 0 and 1 (point-mirrored). TC_POS is the layout of maps
+// made before v0.2.26; newer maps pick a corner and an offset from their seed (map.tcPos).
 export const TC_POS = [{ tx: 6, ty: 54 }, { tx: MAP_W - 6 - 3, ty: MAP_H - 54 - 3 }];
+export const basePos = map => (map && map.tcPos) || TC_POS;
 
 export function newMap() {
   const n = MAP_W * MAP_H;
@@ -48,12 +50,20 @@ export function generateMap(seed) {
   return tryGenerate(seed); // practically unreachable
 }
 
+// scramble the seed so that neighbouring seeds (1, 2, 3 …) give unrelated maps
+function mix(seed) { let h = Math.imul((seed >>> 0) ^ 0x9e3779b9, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); return (h ^ (h >>> 16)) >>> 0; }
+
 function tryGenerate(seed) {
-  const rand = rng(seed);
+  const rand = rng(mix(seed));
   const map = newMap();
   const W = MAP_W, H = MAP_H;
+  const ri = (lo, hi) => lo + Math.floor(rand() * (hi - lo + 1));
+  // player 0 starts in a random corner, a few tiles in; player 1 opposite (point-mirrored)
+  const corner = ri(0, 3), ox = ri(5, 12), oy = ri(5, 12);
+  const p0 = { tx: corner & 1 ? W - 3 - ox : ox, ty: corner & 2 ? H - 3 - oy : oy };
+  map.tcPos = [p0, { tx: W - 3 - p0.tx, ty: H - 3 - p0.ty }];
   const mirror = (x, y) => [W - 1 - x, H - 1 - y];
-  const tcCenters = TC_POS.map(p => [p.tx + 1.5, p.ty + 1.5]);
+  const tcCenters = map.tcPos.map(p => [p.tx + 1.5, p.ty + 1.5]);
   const distToBase = (x, y) => Math.min(...tcCenters.map(([cx, cy]) => Math.hypot(x + 0.5 - cx, y + 0.5 - cy)));
 
   const setRes = (x, y, type) => {
@@ -73,44 +83,58 @@ function tryGenerate(seed) {
       const d = [[1, 0], [-1, 0], [0, 1], [0, -1]][Math.floor(rand() * 4)];
       const nx = x + d[0], ny = y + d[1];
       if (!inBounds(nx, ny) || seen.has(nx + ',' + ny)) continue;
-      seen.add(nx + ',' + ny);
-      tiles.push([nx, ny]);
+      seen.add(nx + ',' + ny); tiles.push([nx, ny]);
     }
     return tiles;
   };
 
   // Lakes (away from bases)
-  for (let k = 0; k < 2; k++) {
+  const lakes = ri(1, 3);
+  for (let k = 0; k < lakes; k++) {
     const cx = 8 + Math.floor(rand() * (W - 16)), cy = 8 + Math.floor(rand() * (H - 16));
     if (distToBase(cx, cy) < 16) continue;
-    for (const [x, y] of blob(cx, cy, 18 + Math.floor(rand() * 20))) {
+    for (const [x, y] of blob(cx, cy, 14 + Math.floor(rand() * 26))) {
       if (distToBase(x, y) > 12) sym(x, y, (a, b) => { map.terrain[idx(a, b)] = T.WATER; });
     }
   }
 
   // Random forests
-  for (let k = 0; k < 11; k++) {
+  const forests = ri(8, 14);
+  for (let k = 0; k < forests; k++) {
     const cx = Math.floor(rand() * W), cy = Math.floor(rand() * H);
     if (distToBase(cx, cy) < 11) continue;
-    for (const [x, y] of blob(cx, cy, 12 + Math.floor(rand() * 26))) {
+    for (const [x, y] of blob(cx, cy, 10 + Math.floor(rand() * 28))) {
       if (distToBase(x, y) > 9) sym(x, y, (a, b) => setRes(a, b, R.TREE));
     }
   }
 
-  // Base resources, relative to player 0 town center (tx 6, ty 54)
-  const bx = TC_POS[0].tx, by = TC_POS[0].ty;
-  // home forest, behind the base
-  for (const [x, y] of blob(bx - 3, by - 7, 30)) if (distToBase(x, y) > 6) sym(x, y, (a, b) => setRes(a, b, R.TREE));
-  for (const [x, y] of blob(bx + 11, by + 6, 22)) if (distToBase(x, y) > 6) sym(x, y, (a, b) => setRes(a, b, R.TREE));
-  // berries
-  for (const [x, y] of [[5, -2], [6, -2], [5, -1], [6, -1], [5, 0], [6, 0]]) sym(bx + x, by + y, (a, b) => setRes(a, b, R.BERRY));
-  // gold
-  for (const [x, y] of [[0, -6], [1, -6], [2, -6], [0, -7], [1, -7]]) sym(bx + x, by + y, (a, b) => setRes(a, b, R.GOLD));
-  // stone
-  for (const [x, y] of [[7, 4], [8, 4], [7, 5], [8, 5]]) sym(bx + x, by + y, (a, b) => setRes(a, b, R.STONE));
-
-  // iron, at the back of the base
-  for (const [x, y] of [[-4, 1], [-4, 2], [-5, 1], [-5, 2]]) sym(bx + x, by + y, (a, b) => setRes(a, b, R.IRON));
+  // Base resources around player 0 (mirrored for player 1): each at a random direction and
+  // distance, on open ground and apart from the others
+  const [bcx, bcy] = tcCenters[0];
+  const freeAround = (cx, cy, r) => {
+    for (let y = cy - r; y <= cy + r; y++) for (let x = cx - r; x <= cx + r; x++) {
+      if (!inBounds(x, y) || x < 2 || y < 2 || x > W - 3 || y > H - 3) return false;
+      const i = idx(x, y);
+      if (map.terrain[i] !== T.GRASS || map.res[i] !== R.NONE) return false;
+    }
+    return true;
+  };
+  const near = (type, size, dMin, dMax, gap = 1, keep = 4) => {
+    for (let tries = 0; tries < 60; tries++) {
+      const a = rand() * Math.PI * 2, d = dMin + rand() * (dMax - dMin);
+      const cx = Math.round(bcx + Math.cos(a) * d), cy = Math.round(bcy + Math.sin(a) * d);
+      if (!freeAround(cx, cy, gap)) continue;
+      for (const [x, y] of blob(cx, cy, size)) if (distToBase(x, y) > keep) sym(x, y, (p, q) => setRes(p, q, type));
+      return true;
+    }
+    return false;
+  };
+  near(R.BERRY, 6, 5, 7);
+  near(R.GOLD, 5, 6, 9);
+  near(R.STONE, 4, 7, 9);
+  near(R.IRON, 4, 6, 9);
+  near(R.TREE, 30, 9, 12, 1, 6);      // home forests
+  near(R.TREE, 22, 9, 13, 1, 6);
 
   // Contested gold / stone / iron near the middle
   const extras = [[R.GOLD, 5], [R.GOLD, 5], [R.STONE, 4], [R.IRON, 5]];
@@ -123,7 +147,7 @@ function tryGenerate(seed) {
   for (let i = 0; i < W * H; i++) if (map.terrain[i] === T.WATER) map.fish[i] = 20;
 
   // Keep the town center footprints and a ring around them clear
-  for (const p of TC_POS) {
+  for (const p of map.tcPos) {
     for (let y = p.ty - 1; y <= p.ty + 3; y++) for (let x = p.tx - 1; x <= p.tx + 3; x++) {
       if (!inBounds(x, y)) continue;
       const i = idx(x, y);
@@ -134,7 +158,7 @@ function tryGenerate(seed) {
 }
 
 function connected(map) {
-  const a = TC_POS[0], b = TC_POS[1];
+  const [a, b] = basePos(map);
   const start = [a.tx + 1, a.ty - 1], goal = [b.tx + 1, b.ty + 3];
   const seen = new Uint8Array(MAP_W * MAP_H);
   const q = [start];

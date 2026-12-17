@@ -48,6 +48,7 @@ console.log('mine on bare grass ->', placeProblem(s, 'ironmine', g[0], g[1], 0))
 {
   const s3 = setup();
   const [x, y] = g;
+  for (let yy = y - 7; yy < y + 9; yy++) for (let xx = x - 7; xx < x + 9; xx++) if ([R.IRON, R.GOLD, R.STONE].includes(s3.map.res[yy * 64 + xx])) s3.map.res[yy * 64 + xx] = 0; // only the hand-placed deposits
   s3.map.res[y * 64 + x - 1] = R.IRON; s3.map.amt[y * 64 + x - 1] = 6;
   s3.map.res[y * 64 + x + 2] = R.GOLD; s3.map.amt[y * 64 + x + 2] = 200;
   const m = addBuilding(s3, 'ironmine', 0, x, y, true);

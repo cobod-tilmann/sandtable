@@ -1,6 +1,7 @@
+import { swSeed } from './seeds.js';
 // Patrol corridor test: a watchman between two towers claims a corridor; it lapses 30 s after he leaves.
 import { newGame, update, addBuilding, spawnUnit, cmdPatrol, cmdStop, jobOf, placeProblem } from '../js/sim.js';
-const s = newGame(21, { aiMode: 'friendly' }); s.explored.fill(1);
+const s = newGame(swSeed(21), { aiMode: 'friendly' }); s.explored.fill(1);
 const tc = s.ents.find(e => e.type === 'towncenter' && e.owner === 0);
 const run = sec => { for (let t = 0; t < sec; t += 0.05) update(s, 0.05); };
 run(0.1);

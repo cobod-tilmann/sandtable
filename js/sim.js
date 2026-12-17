@@ -1,7 +1,7 @@
 // Game simulation: state, entities, commands and the per-frame update.
 // No DOM access here, so it can also run headless (node) for testing.
 import { ROAD, DEMOLISH, PATROL, JOBS, HUT_BUFFER, IN_CAP, GOALS, MAP_W, MAP_H, UNITS, BUILDINGS, TILE_RES, R, CARRY, FARM_RATE, START_RES, POP_MAX, INTERACT, HELP_RADIUS, RES_TYPES } from './config.js';
-import { generateMap, passable, idx, inBounds, TC_POS, findNearestResource } from './map.js';
+import { generateMap, passable, idx, inBounds, basePos, findNearestResource } from './map.js';
 import { findPath } from './path.js';
 import { record } from './stats.js';
 import { speedAt, tread, updateWear, clearRoadUnder, ensureRoadLayers, layRoad, cancelRoadJob } from './roads.js';
@@ -29,9 +29,10 @@ export function newGame(seed = (Math.random() * 1e9) | 0, { aiMode = 'aggressive
     ai: null,
   };
   for (let p = 0; p < 2; p++) {
-    const { tx, ty } = TC_POS[p];
+    const { tx, ty } = basePos(map)[p];
     const tc = addBuilding(state, 'towncenter', p, tx, ty, true);
-    const sx = p === 0 ? tx + 4.5 : tx - 1.5, sy = p === 0 ? ty - 0.5 : ty + 3.5;
+    // villagers start beside the town center, on the side facing the middle of the map
+    const sx = tx < MAP_W / 2 ? tx + 4.5 : tx - 1.5, sy = ty < MAP_H / 2 ? ty + 3.5 : ty - 0.5;
     for (let k = 0; k < 3; k++) spawnUnit(state, 'villager', p, sx + (k - 1) * 0.0, sy + (k - 1) * 1.0);
     tc.rally = null;
   }
@@ -47,7 +48,7 @@ export function serialize(state) {
   const m = state.map;
   return JSON.stringify({
     ...state, byId: undefined, events: [], dirtyTiles: [], visible: undefined, territory: undefined, territoryDirty: true,
-    map: { terrain: Array.from(m.terrain), res: Array.from(m.res), amt: Array.from(m.amt), fish: Array.from(m.fish || []), road: Array.from(m.road), wear: Array.from(m.wear) },
+    map: { terrain: Array.from(m.terrain), res: Array.from(m.res), amt: Array.from(m.amt), fish: Array.from(m.fish || []), road: Array.from(m.road), wear: Array.from(m.wear), tcPos: m.tcPos },
     explored: Array.from(state.explored),
   });
 }
@@ -62,6 +63,7 @@ export function deserialize(json) {
     terrain: Uint8Array.from(d.map.terrain), res: Uint8Array.from(d.map.res), amt: Uint16Array.from(d.map.amt),
     block: new Uint8Array(n), occ: new Int32Array(n),
     fish: d.map.fish && d.map.fish.length ? Uint8Array.from(d.map.fish) : Uint8Array.from(d.map.terrain, t => t === 1 ? 20 : 0),
+    tcPos: d.map.tcPos,
     road: d.map.road ? Uint8Array.from(d.map.road) : undefined, wear: d.map.wear ? Uint8Array.from(d.map.wear) : undefined,
   };
   ensureRoadLayers(d.map);

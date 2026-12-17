@@ -10,7 +10,7 @@ import { planRoad, buildRoad, removeRoad, roadCost, roadProblem, pendingRoad, ca
 import { initUI, costText } from './ui.js';
 import { rates } from './stats.js';
 
-const VERSION = 'v0.2.25';
+const VERSION = 'v0.2.26';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { watchman: '💂', villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', marker: '🚩', fishery: '🎣', butcher: '🔪', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
@@ -715,6 +715,7 @@ function openMenu() {
   const o = ui.showOverlay(`
     <h1>Sandtable</h1>
     <div class="ver">${VERSION}${hasGame ? ` · game time ${Math.floor(state.time / 60)}:${String(Math.floor(state.time % 60)).padStart(2, '0')}` : ''}</div>
+    ${hasGame ? `<div class="ver seed">Map seed <b>${state.seed}</b></div>` : ''}
     ${hasGame && state.winner < 0 ? '<button data-a="resume" class="primary">Resume</button>' : ''}
     ${!hasGame && hasSave() ? '<button data-a="continue" class="primary">Continue</button>' : ''}
     <button data-a="new">New game</button>
@@ -753,6 +754,7 @@ const modePref = () => { try { return localStorage.getItem(MODE_KEY) || 'aggress
 const saveModePref = m => { try { localStorage.setItem(MODE_KEY, m); } catch (e) { /* ignore */ } };
 const GOAL_KEY = 'sandtable.goal';
 function chooseMode() {
+  let seedText = '';
   let mode = modePref();
   let goal = (() => { try { return localStorage.getItem(GOAL_KEY) || 'conquest'; } catch (e) { return 'conquest'; } })();
   const render = () => {
@@ -764,18 +766,30 @@ function chooseMode() {
       </div>
       <div class="opt-label">Goal</div>
       ${GOALS.map(g => `<button data-g="${g.id}" class="${goal === g.id ? 'primary' : ''}">${g.label}<br><small>${g.sub}</small></button>`).join('')}
+      <div class="opt-label">Map seed</div>
+      <input id="seed-in" class="seed-in" inputmode="numeric" autocomplete="off" placeholder="empty = random map" value="${seedText.replace(/"/g, '&quot;')}">
       <button data-a="start" class="go">Start</button>
       <button data-a="back" class="small">Back</button>`);
+    o.querySelector('#seed-in').addEventListener('input', e => { seedText = e.target.value; });
     o.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
       if (b.dataset.m) { mode = b.dataset.m; return render(); }
       if (b.dataset.g) { goal = b.dataset.g; return render(); }
       if (b.dataset.a === 'back') return openMenu();
       saveModePref(mode);
       try { localStorage.setItem(GOAL_KEY, goal); } catch (e) { /* ignore */ }
-      startGame(S.newGame(undefined, { aiMode: mode, goal }));
+      startGame(S.newGame(parseSeed(seedText), { aiMode: mode, goal }));
     }));
   };
   render();
+}
+// map seed from the New game field: empty = random, a number = that seed, any other text is hashed
+function parseSeed(text) {
+  const t = String(text || '').trim();
+  if (!t) return (Math.random() * 1e9) | 0;
+  if (/^\d+$/.test(t)) return Number(t.slice(-9));
+  let h = 2166136261;
+  for (const ch of t.toLowerCase()) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619); }
+  return (h >>> 0) % 1e9;
 }
 function confirmBox() { return window.confirm('Start a new game? The current game will be lost.'); }
 

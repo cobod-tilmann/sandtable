@@ -162,3 +162,8 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 .eco-src { color: var(--muted); font-size: 12px; margin: 1px 0 4px 2.6em; text-align: left; }
 #topbar .res, #goods { cursor: pointer; }
 #overlay.eco { background: rgba(14,16,21,0.97); }
+
+.seed-in { padding: 12px; border-radius: 12px; border: 1px solid var(--line); background: rgba(255,255,255,0.08); color: inherit; font-size: 16px; text-align: center; }
+.seed-in::placeholder { color: var(--muted); }
+.ver.seed { user-select: text; -webkit-user-select: text; }
+.ver.seed b { color: var(--sand); font-weight: 600; letter-spacing: 0.5px; }

@@ -1,3 +1,4 @@
+import { swSeed } from './seeds.js';
 // Fishery, butcher, protein need and territory hole test.
 import { newGame, update, addBuilding, spawnUnit, cmdWork, canPlace, placeProblem } from '../js/sim.js';
 import { routesOf, computeTerritory, FISH_MAX } from '../js/economy.js';
@@ -44,7 +45,7 @@ const run = (s, sec, f) => { for (let t = 0; t < sec; t += 0.05) { update(s, 0.0
 }
 // --- territory hole ---
 {
-  const s = newGame(21, { aiMode: 'friendly' }); s.explored.fill(1);
+  const s = newGame(swSeed(21), { aiMode: 'friendly' }); s.explored.fill(1);
   run(s, 0.1);
   const tc = s.ents.find(e => e.type === 'towncenter' && e.owner === 0);
   // a ring of boundary posts around an area outside the town leaves a hole in the middle

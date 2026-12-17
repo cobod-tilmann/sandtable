@@ -1,6 +1,6 @@
 // Simple scripted computer opponent. Uses the same commands as the player.
 import { UNITS, BUILDINGS, POP_MAX } from './config.js';
-import { TC_POS, findNearestResource } from './map.js';
+import { basePos, findNearestResource } from './map.js';
 import { aiPave } from './roads.js';
 import { activeWorkers, workerSlots, cmdWork, cmdSetCrop, atPeace, cmdRepair, cmdTrain, cmdPlaceBuilding, cmdGather, cmdFarm, cmdMove, canPlace, canAfford, centerOf, distToRect, rectOf } from './sim.js';
 
@@ -47,7 +47,7 @@ function think(state, p, ai) {
   const vills = mine.filter(e => e.type === 'villager');
   const army = mine.filter(e => e.kind === 'u' && UNITS[e.type].military);
   const tc = bs.find(b => b.type === 'towncenter' && b.done);
-  const base = tc ? centerOf(tc) : [TC_POS[p].tx + 1.5, TC_POS[p].ty + 1.5];
+  const base = tc ? centerOf(tc) : [basePos(state.map)[p].tx + 1.5, basePos(state.map)[p].ty + 1.5];
   const has = type => bs.filter(b => b.type === type);
   const res = me.res;
 
