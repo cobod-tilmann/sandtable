@@ -1103,7 +1103,11 @@ function doGatherJob(state, u, t, b, dt) {
   const code = digCode(state, b), res = DIG_GOOD[code];
   const map = state.map;
   const [hx, hy] = centerOf(b);
-  if (u.carry.res !== res) u.carry = { res, n: 0 };
+  if (u.carry.res !== res) {
+    // the mine switched: bring what is already dug to the hut first, then carry the new kind
+    if (u.carry.n > 0 && BUILDINGS[b.type].gather.codes.length > 1 && t.ph !== 'return') { t.ph = 'return'; u.path = null; }
+    else if (!u.carry.n) u.carry = { res, n: 0 };
+  }
   if (t.ph === 'go' || t.ph === 'work') t.ph = 'seek';
   if (t.ph === 'seek') {
     if (u.carry.n >= g.carry) { t.ph = 'return'; return; }
@@ -1140,7 +1144,9 @@ function doGatherJob(state, u, t, b, dt) {
     if (r === 'fail') { t.ph = 'seek'; return; }
     if (r !== 'arrived') return;
     if ((b.out || 0) >= HUT_BUFFER) { t.ph = 'wait'; return; }   // hut full: wait for the cart
-    b.out = (b.out || 0) + u.carry.n; u.carry.n = 0; u.acc = 0;
+    if (u.carry.res && u.carry.res !== outputOf(b)) state.players[u.owner].res[u.carry.res] = (state.players[u.owner].res[u.carry.res] || 0) + u.carry.n; // dug before the mine switched: keeps its kind
+    else b.out = (b.out || 0) + u.carry.n;
+    u.carry.n = 0; u.acc = 0;
     t.ph = 'seek';
   }
 }

@@ -280,7 +280,9 @@ export function toggleRoute(state, supplierId, consumerId) {
 // Switch a mine to another deposit kind it touches; its routes are rebuilt for the new good.
 export function setDig(state, b, code) {
   if (!depositsInRadius(state, b).includes(code)) return false;
-  b.dig = code; b.routes = []; b.pt = null;
+  const old = outputOf(b);
+  if (b.out && old) state.players[b.owner].res[old] = (state.players[b.owner].res[old] || 0) + Math.floor(b.out); // already dug: to stock
+  b.dig = code; b.routes = []; b.pt = null; b.out = 0;
   autoLink(state, b);
   return true;
 }
@@ -440,6 +442,11 @@ export function updateProduction(state, dt) {
     }
     const gather = BUILDINGS[b.type].gather;
     if (gather) {
+      if (gather.codes.length > 1 && !resourceInRadius(state, b, digCode(state, b), gather.radius)) {
+        // deposit used up: a mine moves on to another kind in reach by itself
+        const next = depositsInRadius(state, b)[0];
+        if (next != null) { const was = DIG_GOOD[b.dig]; setDig(state, b, next); state.events.push({ type: 'digSwitch', owner: b.owner, from: was, to: DIG_GOOD[next] }); }
+      }
       b.status = !hasWorkers(state, b) ? 'noworker' : (b.out || 0) >= HUT_BUFFER ? 'full' : !resourceInRadius(state, b, digCode(state, b), gather.radius) ? 'nores' : 'working';
       continue;
     }

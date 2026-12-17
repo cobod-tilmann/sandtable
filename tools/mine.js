@@ -44,3 +44,18 @@ console.log('mine on bare grass ->', placeProblem(s, 'ironmine', g[0], g[1], 0))
   setDig(s2, m, R.STONE); const st0 = s2.players[0].res.stone; run(s2, 30);
   console.log('switched to stone: +', (s2.players[0].res.stone - st0) | 0, 'stone in 30 s');
 }
+// deposit used up: the mine moves on to the other kind in reach by itself
+{
+  const s3 = setup();
+  const [x, y] = g;
+  s3.map.res[y * 64 + x - 1] = R.IRON; s3.map.amt[y * 64 + x - 1] = 6;
+  s3.map.res[y * 64 + x + 2] = R.GOLD; s3.map.amt[y * 64 + x + 2] = 200;
+  const m = addBuilding(s3, 'ironmine', 0, x, y, true);
+  setDig(s3, m, R.IRON);
+  const near = (() => { for (let r = 3; r < 10; r++) for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) if (canPlace(s3, 'storehouse', x + dx, y + dy, 0, { gap: 1 })) return [x + dx, y + dy]; })();
+  addBuilding(s3, 'storehouse', 0, near[0], near[1], true);
+  const w = spawnUnit(s3, 'villager', 0, x + 0.5, y + 2.5); cmdWork(s3, [w.id], m.id);
+  const events = []; const i0 = s3.players[0].res.iron, g0 = s3.players[0].res.gold;
+  for (let t = 0; t < 90; t += 0.05) { update(s3, 0.05); events.push(...s3.events.filter(e => e.type === 'digSwitch')); s3.events.length = 0; }
+  console.log(`iron ran out -> mine digs ${outputOf(m)} (event: ${events.map(e => e.from + '→' + e.to).join(', ')}), iron +${(s3.players[0].res.iron - i0) | 0}, gold +${(s3.players[0].res.gold - g0) | 0}, status ${m.status}`);
+}

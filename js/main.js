@@ -9,7 +9,7 @@ import { attachInput } from './input.js';
 import { planRoad, buildRoad, removeRoad, roadCost, roadProblem, pendingRoad, cancelRoadJob } from './roads.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.2.22';
+const VERSION = 'v0.2.23';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { watchman: '💂', villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', marker: '🚩', fishery: '🎣', butcher: '🔪', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
@@ -380,7 +380,8 @@ function buildPanel() {
     if (def.gather && def.gather.codes.length > 1) {
       title = `Mine (${outputOf(b)})`;
       const kinds = depositsInRadius(state, b);
-      if (kinds.length > 1) for (const code of kinds) {
+      // show the choice whenever there is something else to dig (also when the current deposit is used up)
+      if (kinds.some(code => code !== b.dig)) for (const code of kinds) {
         const g = DIG_GOOD[code];
         buttons.push({ icon: RES_ICON[g], label: `Dig ${g}`, cls: b.dig === code ? 'on' : '', onClick: () => { if (b.dig !== code && setDig(state, b, code)) ui.toast(`⛏️ The mine now digs ${g}`); } });
       }
@@ -513,6 +514,7 @@ function handleEvents() {
     else if (ev.type === 'fallow' && ev.owner === 0) ui.toast(`🌾 Field empty – need ${costText(BUILDINGS.farm.resowCost)} to resow`);
     else if (ev.type === 'repairStopped' && ev.owner === 0) ui.toast('🔨 Repair stopped – not enough ' + ev.missing.join(' & '));
     else if (ev.type === 'repaired' && ev.owner === 0) ui.toast(`🔨 ${BUILDINGS[ev.building].name} repaired`);
+    else if (ev.type === 'digSwitch' && ev.owner === 0) ui.toast(`⛏️ No ${ev.from} left in reach – a mine now digs ${ev.to}`);
     else if (ev.type === 'demolished' && ev.owner === 0 && ev.done) ui.toast(`🔨 ${BUILDINGS[ev.building].name} demolished`);
     else if (ev.type === 'built' && ev.owner === 0) ui.toast(`${ICON[ev.building]} ${BUILDINGS[ev.building].name} finished`);
     else if (ev.type === 'gameover') gameOver(ev.winner, ev.reason);
