@@ -1,6 +1,6 @@
 // Anno-style economy: territory, residents in houses, consumption, taxes, house upgrades.
 // Runs inside sim.update(); no DOM access.
-import { MAP_W, MAP_H, BUILDINGS, TERRITORY, TERRITORY_DEFAULT, FREE_PLACE, HOUSE_TIERS, CONSUME, GROW_TIME, LEAVE_TIME, UPGRADE_TIME, PROD_BUFFER, CART_SPEED, CART_RANGE } from './config.js';
+import { MAP_W, MAP_H, BUILDINGS, TERRITORY, TERRITORY_DEFAULT, FREE_PLACE, HOUSE_TIERS, CONSUME, GROW_TIME, LEAVE_TIME, UPGRADE_TIME, PROD_BUFFER, CART_SPEED, CART_RANGE, IN_CAP, ROUTE_RANGE, FETCH_MAX } from './config.js';
 import { findPath } from './path.js';
 
 const N = MAP_W * MAP_H;
@@ -130,25 +130,116 @@ function tickPlayer(state, p, dt) {
 }
 
 // ---------- production chains ----------
-// A production building with a worker on site takes its inputs from the owner's stock, works for
-// prod.time seconds and puts the output into a small buffer. A cart then carries the buffer to the
-// nearest Storehouse / Town Center (within CART_RANGE) and comes back.
-// b.status: 'working' | 'noworker' | 'noinput' | 'full' | 'nostore'
+// Every good moves physically:
+// - Suppliers (wheat fields, mills, sheep farms, iron mines) deliver to the consumer they are linked to
+//   (b.deliverTo) while its input store has room; otherwise to the nearest Storehouse / Town Center.
+//   Field workers carry wheat themselves; buildings use their cart.
+// - A consumer's cart also fetches missing inputs from the storehouse.
+// - A building with a worker on site works for prod.time seconds once its input store holds a full
+//   recipe, and puts the output into a small buffer (PROD_BUFFER) for its cart.
+// b.status: 'working' | 'noworker' | 'noinput' | 'full' | 'nostore' | 'depleted'
+
+const center = b => [b.tx + b.size / 2, b.ty + b.size / 2];
+const dist = (a, b) => { const [ax, ay] = center(a), [bx, by] = center(b); return Math.hypot(ax - bx, ay - by); };
+const alive = (state, id) => { const e = id && state.byId.get(id); return e && !e.dead ? e : null; };
+
+export const inputsOf = type => Object.keys((BUILDINGS[type] && BUILDINGS[type].prod && BUILDINGS[type].prod.in) || {});
+// the good a building supplies to others (fields: their crop, if it is an input somewhere)
+export function outputOf(b) {
+  if (b.type === 'farm') return b.crop === 'wheat' ? 'wheat' : null;
+  const p = BUILDINGS[b.type].prod;
+  return p ? Object.keys(p.out)[0] : null;
+}
+const consumesSomething = type => inputsOf(type).length > 0;
+
+// Buildings that could supply `consumer` (right good, same owner, in range, finished)
+export function supplierCandidates(state, consumer) {
+  const ins = inputsOf(consumer.type);
+  return state.ents.filter(e => e.kind === 'b' && e.owner === consumer.owner && e.done && !e.dead && e !== consumer
+    && (e.type === 'farm' ? ins.includes('wheat') : ins.includes(outputOf(e))) && dist(e, consumer) <= ROUTE_RANGE);
+}
+export const linkedSuppliers = (state, consumer) => state.ents.filter(e => e.deliverTo === consumer.id && !e.dead && e.done);
+
+// Toggle a route supplier -> consumer (used by the Routes mode). Returns true if now linked.
+export function toggleRoute(state, supplierId, consumerId) {
+  const s = alive(state, supplierId), c = alive(state, consumerId);
+  if (!s || !c || !supplierCandidates(state, c).includes(s)) return null;
+  if (s.deliverTo === c.id) { s.deliverTo = null; return false; }
+  if (s.type === 'farm' && s.crop !== 'wheat') s.crop = 'wheat'; // linking a field to a mill makes it grow wheat
+  s.deliverTo = c.id; return true;
+}
+
+// Called when a building is finished or a field switches to wheat.
+export function autoLink(state, b) {
+  if (!b || b.dead || !b.done) return;
+  const good = outputOf(b);
+  if (good && !alive(state, b.deliverTo)) {
+    // supplier: deliver to the nearest consumer of this good in range
+    let best = null, bd = Infinity;
+    for (const e of state.ents) {
+      if (e.kind !== 'b' || e.owner !== b.owner || !e.done || e.dead || !inputsOf(e.type).includes(good)) continue;
+      const d = dist(e, b);
+      if (d <= ROUTE_RANGE && d < bd) { bd = d; best = e; }
+    }
+    if (best) b.deliverTo = best.id;
+  }
+  if (consumesSomething(b.type)) {
+    // consumer: take unlinked suppliers in range
+    for (const s of supplierCandidates(state, b)) if (!alive(state, s.deliverTo) && (s.type !== 'farm' || s.crop === 'wheat')) s.deliverTo = b.id;
+  }
+}
+
+// Where a supplier should bring `n` of `good` now: its linked consumer if that has room, else a store.
+export function deliveryTarget(state, from, good, n) {
+  const c = alive(state, from.deliverTo);
+  if (c && c.done && inputsOf(c.type).includes(good)) {
+    const have = (c.inStock && c.inStock[good]) || 0, incoming = c.incoming ? c.incoming[good] || 0 : 0;
+    if (have + incoming + n <= IN_CAP) return c;
+  }
+  return nearestStore(state, from);
+}
+
+// Hand goods to a building: into its input store if it uses them, otherwise into the player's stock.
+export function receive(state, b, good, n) {
+  if (inputsOf(b.type).includes(good)) { b.inStock = b.inStock || {}; b.inStock[good] = (b.inStock[good] || 0) + n; }
+  else state.players[b.owner].res[good] = (state.players[b.owner].res[good] || 0) + n;
+}
 
 function workerOnSite(state, b) {
   const w = b.worker && state.byId.get(b.worker);
   return !!(w && !w.dead && w.task && w.task.k === 'work' && w.task.id === b.id && w.task.ph === 'work');
 }
 
-function nearestStore(state, b) {
-  const cx = b.tx + b.size / 2, cy = b.ty + b.size / 2;
+export function nearestStore(state, b) {
   let best = null, bd = Infinity;
   for (const e of state.ents) {
     if (e.kind !== 'b' || e.owner !== b.owner || !e.done || e.dead || !(e.type === 'storehouse' || e.type === 'towncenter')) continue;
-    const d = Math.hypot(e.tx + e.size / 2 - cx, e.ty + e.size / 2 - cy);
+    const d = dist(e, b);
     if (d < bd) { bd = d; best = e; }
   }
   return bd <= CART_RANGE ? best : null;
+}
+
+// Iron mines dig from deposit tiles touching their footprint.
+export function mineTile(state, b, resCode) {
+  for (let y = b.ty - 1; y <= b.ty + b.size; y++) for (let x = b.tx - 1; x <= b.tx + b.size; x++) {
+    if (x < 0 || y < 0 || x >= MAP_W || y >= MAP_H) continue;
+    const i = y * MAP_W + x;
+    if (state.map.res[i] === resCode && state.map.amt[i] > 0) return i;
+  }
+  return -1;
+}
+
+function sendCart(state, b, kind, target, good, n) {
+  const [fx, fy] = center(b);
+  const { path } = findPath(state.map, fx, fy, { x: target.tx, y: target.ty, w: target.size, h: target.size, adjacent: true });
+  const cart = { id: state.nextId++, kind, owner: b.owner, from: b.id, to: target.id, x: fx, y: fy + b.size / 2 - 0.2, path, back: false, good, n };
+  b.cart = cart.id;
+  if (kind === 'deliver' && inputsOf(target.type).includes(good)) {
+    target.incoming = target.incoming || {}; target.incoming[good] = (target.incoming[good] || 0) + n;
+  }
+  if (kind === 'fetch') { b.incoming = b.incoming || {}; b.incoming[good] = (b.incoming[good] || 0) + n; }
+  state.carts.push(cart);
 }
 
 export function updateProduction(state, dt) {
@@ -157,50 +248,78 @@ export function updateProduction(state, dt) {
     const prod = BUILDINGS[b.type] && BUILDINGS[b.type].prod;
     if (!prod || !b.done || b.dead) continue;
     if (b.out == null) { b.out = 0; b.pt = null; }
+    b.inStock = b.inStock || {};
     const pl = state.players[b.owner];
-    const store = nearestStore(state, b);
-    // ship the buffer
-    if (b.out > 0 && !b.cart && store) {
-      const from = [b.tx + b.size / 2, b.ty + b.size / 2];
-      const { path } = findPath(state.map, from[0], from[1], { x: store.tx, y: store.ty, w: store.size, h: store.size, adjacent: true });
-      const good = Object.keys(prod.out)[0];
-      const cart = { id: state.nextId++, owner: b.owner, from: b.id, to: store.id, x: from[0], y: from[1] + b.size / 2 - 0.2, path, back: false, good, n: b.out };
-      b.out = 0; b.cart = cart.id;
-      state.carts.push(cart);
+    const good = Object.keys(prod.out)[0];
+    // --- cart: deliver output, or fetch a missing input from the storehouse ---
+    if (!alive(state, b.cart)) {
+      b.cart = null;
+      if (b.out > 0) {
+        const target = deliveryTarget(state, b, good, b.out);
+        if (target) { sendCart(state, b, 'deliver', target, good, b.out); b.out = 0; }
+      } else {
+        const store = nearestStore(state, b);
+        const need = store && Object.entries(prod.in).find(([g, v]) => (b.inStock[g] || 0) + ((b.incoming && b.incoming[g]) || 0) < v * 2 && (pl.res[g] || 0) >= 1);
+        if (need) sendCart(state, b, 'fetch', store, need[0], Math.min(FETCH_MAX, IN_CAP - (b.inStock[need[0]] || 0)));
+      }
     }
+    // --- production ---
     if (!workerOnSite(state, b)) { b.status = 'noworker'; continue; }
-    if (!store) { b.status = 'nostore'; continue; }
+    if (!nearestStore(state, b) && !alive(state, b.deliverTo)) { b.status = 'nostore'; continue; }
     if (b.pt == null) {
       if (b.out >= PROD_BUFFER) { b.status = 'full'; continue; }
-      const missing = Object.entries(prod.in).filter(([k, v]) => (pl.res[k] || 0) < v).map(([k]) => k);
+      if (prod.mine && mineTile(state, b, prod.mine) < 0) { b.status = 'depleted'; continue; }
+      const missing = Object.entries(prod.in).filter(([k, v]) => (b.inStock[k] || 0) < v).map(([k]) => k);
       if (missing.length) { b.status = 'noinput'; b.missing = missing; continue; }
-      for (const [k, v] of Object.entries(prod.in)) pl.res[k] -= v;
+      for (const [k, v] of Object.entries(prod.in)) b.inStock[k] -= v;
       b.pt = 0;
     }
     b.status = 'working'; b.missing = null;
     b.pt += dt / prod.time;
-    if (b.pt >= 1) { b.pt = null; for (const v of Object.values(prod.out)) b.out += v; }
+    if (b.pt >= 1) {
+      b.pt = null;
+      if (prod.mine) {
+        const i = mineTile(state, b, prod.mine);
+        if (i < 0) continue;
+        state.map.amt[i]--;
+        if (state.map.amt[i] <= 0) { state.map.res[i] = 0; state.map.amt[i] = 0; state.dirtyTiles.push(i); }
+      }
+      for (const v of Object.values(prod.out)) b.out += v;
+    }
   }
-  // carts
+  // --- carts ---
   for (const c of state.carts) {
     let budget = CART_SPEED * dt;
     while (c.path.length && budget > 0) {
       const [px, py] = c.path[0];
       const d = Math.hypot(px - c.x, py - c.y);
       if (d <= budget) { c.x = px; c.y = py; c.path.shift(); budget -= d; }
-      else { c.x += (px - c.x) / d * budget; c.y += (py - c.y) / d * budget; c.face = px >= c.x ? 1 : -1; budget = 0; }
+      else { c.face = px >= c.x ? 1 : -1; c.x += (px - c.x) / d * budget; c.y += (py - c.y) / d * budget; budget = 0; }
     }
     if (c.path.length) continue;
+    const home = alive(state, c.from);
     if (!c.back) {
-      state.players[c.owner].res[c.good] = (state.players[c.owner].res[c.good] || 0) + c.n;
-      c.n = 0; c.back = true;
-      const home = state.byId.get(c.from);
-      if (!home || home.dead) { c.done = true; continue; }
+      const target = alive(state, c.to);
+      if ((c.kind || 'deliver') === 'deliver') {
+        if (target && target.incoming && target.incoming[c.good]) target.incoming[c.good] = Math.max(0, target.incoming[c.good] - c.n);
+        if (target) receive(state, target, c.good, c.n);
+        else state.players[c.owner].res[c.good] = (state.players[c.owner].res[c.good] || 0) + c.n; // target gone: still counts
+        c.n = 0;
+      } else {
+        // fetch: load what the store has
+        const pl = state.players[c.owner];
+        const take = target ? Math.min(c.n, Math.floor(pl.res[c.good] || 0)) : 0;
+        pl.res[c.good] = (pl.res[c.good] || 0) - take;
+        if (home && home.incoming) home.incoming[c.good] = Math.max(0, (home.incoming[c.good] || 0) - c.n);
+        c.n = take;
+      }
+      c.back = true;
+      if (!home) { if (c.n) state.players[c.owner].res[c.good] += c.n; c.done = true; continue; }
       c.path = findPath(state.map, c.x, c.y, { x: home.tx, y: home.ty, w: home.size, h: home.size, adjacent: true }).path;
     } else {
       c.done = true;
-      const home = state.byId.get(c.from);
-      if (home) home.cart = null;
+      if (home) { if (c.kind === 'fetch' && c.n) receive(state, home, c.good, c.n); home.cart = null; }
+      else if (c.n) state.players[c.owner].res[c.good] += c.n;
     }
   }
   if (state.carts.some(c => c.done)) state.carts = state.carts.filter(c => !c.done);

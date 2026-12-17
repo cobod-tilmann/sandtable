@@ -2,7 +2,7 @@
 import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, R, PLAYER_COLORS, HOUSE_TIERS, RES_ICON } from './config.js';
 import { idx } from './map.js';
 import { isVisibleTo0, maxHp, centerOf } from './sim.js';
-import { houseInfo } from './economy.js';
+import { houseInfo, supplierCandidates, linkedSuppliers } from './economy.js';
 
 const hash = (x, y, k = 0) => { let h = (x * 374761393 + y * 668265263 + k * 2147483647) | 0; h = (h ^ (h >>> 13)) * 1274126177; return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
 
@@ -142,6 +142,8 @@ export function createRenderer(canvas, mini) {
       const src = smokeSource(b);
       if (src) smoke(ctx, src[0], src[1], now, b.id);
     }
+    // supply routes: for the selected building (both directions), candidates while editing routes
+    drawRoutes(ctx, state, ui, now);
     // chapel service radius while a chapel is selected or being placed
     for (const id of sel) { const b = state.byId.get(id); if (b && b.type === 'chapel') serviceRing(ctx, b.tx + b.size / 2, b.ty + b.size / 2, BUILDINGS.chapel.service); }
     if (ui.placing === 'chapel' && ui.ghost) serviceRing(ctx, ui.ghost.tx + 1, ui.ghost.ty + 1, BUILDINGS.chapel.service);
@@ -250,6 +252,42 @@ function houseBubble(state, b) {
   if (b.upT > 0) return '⬆️';
   return null;
 }
+function drawRoutes(c, state, ui, now) {
+  const editing = ui.mode === 'routes' && state.byId.get(ui.routeFor);
+  const pairs = [];
+  if (editing) {
+    const linked = new Set(linkedSuppliers(state, editing).map(e => e.id));
+    for (const s of supplierCandidates(state, editing)) {
+      // highlight candidates
+      c.strokeStyle = linked.has(s.id) ? 'rgba(255,220,120,0.95)' : 'rgba(255,255,255,0.75)';
+      c.lineWidth = 2; c.setLineDash(linked.has(s.id) ? [] : [5, 4]);
+      c.strokeRect(s.tx * TILE + 1, s.ty * TILE + 1, s.size * TILE - 2, s.size * TILE - 2);
+      c.setLineDash([]);
+      if (linked.has(s.id)) pairs.push([s, editing]);
+    }
+    c.strokeStyle = 'rgba(255,220,120,0.5)'; c.lineWidth = 1.5; c.setLineDash([3, 5]);
+    c.beginPath(); c.arc((editing.tx + editing.size / 2) * TILE, (editing.ty + editing.size / 2) * TILE, 12 * TILE, 0, Math.PI * 2); c.stroke(); c.setLineDash([]);
+  } else {
+    for (const id of ui.selected) {
+      const b = state.byId.get(id);
+      if (!b || b.kind !== 'b') continue;
+      for (const s of linkedSuppliers(state, b)) pairs.push([s, b]);
+      const to = b.deliverTo && state.byId.get(b.deliverTo);
+      if (to && !to.dead) pairs.push([b, to]);
+    }
+  }
+  for (const [a, b] of pairs) {
+    const ax = (a.tx + a.size / 2) * TILE, ay = (a.ty + a.size / 2) * TILE, bx = (b.tx + b.size / 2) * TILE, by = (b.ty + b.size / 2) * TILE;
+    const ang = Math.atan2(by - ay, bx - ax), len = Math.hypot(bx - ax, by - ay);
+    c.strokeStyle = 'rgba(255,220,120,0.9)'; c.lineWidth = 3; c.setLineDash([10, 6]); c.lineDashOffset = -now / 40;
+    c.beginPath(); c.moveTo(ax, ay); c.lineTo(bx - Math.cos(ang) * 18, by - Math.sin(ang) * 18); c.stroke();
+    c.setLineDash([]); c.lineDashOffset = 0;
+    c.fillStyle = 'rgba(255,220,120,0.95)';
+    const hx = bx - Math.cos(ang) * 16, hy = by - Math.sin(ang) * 16;
+    c.beginPath(); c.moveTo(hx + Math.cos(ang) * 8, hy + Math.sin(ang) * 8); c.lineTo(hx + Math.cos(ang + 2.5) * 8, hy + Math.sin(ang + 2.5) * 8); c.lineTo(hx + Math.cos(ang - 2.5) * 8, hy + Math.sin(ang - 2.5) * 8); c.fill();
+    if (len < 1) continue;
+  }
+}
 function smokeSource(b) {
   const x = b.tx * TILE, y = b.ty * TILE, s = b.size * TILE;
   if (b.type === 'bakery' && b.status === 'working') return [x + s - 12.5, y + 4];
@@ -271,7 +309,7 @@ function serviceRing(c, cx, cy, r) {
   c.fillStyle = 'rgba(255,230,150,0.07)'; c.fill();
 }
 function prodBubble(b) {
-  return { noworker: '👷', nostore: '📦', full: '⏸️', noinput: b.missing && RES_ICON[b.missing[0]] }[b.status] || null;
+  return { noworker: '👷', nostore: '📦', full: '⏸️', depleted: '🚫', noinput: b.missing && RES_ICON[b.missing[0]] }[b.status] || null;
 }
 function drawCart(c, cart, now) {
   const x = cart.x * TILE, y = cart.y * TILE;
@@ -503,6 +541,14 @@ function drawBuilding(c, b, now) {
       c.fillStyle = '#c9a23a'; circle(c, x + s / 2, y + 4, 2.5);                                 // bell
       c.fillStyle = '#6aa0d8'; c.fillRect(x + 12, y + s - 18, 5, 8); c.fillRect(x + s - 17, y + s - 18, 5, 8);
       c.fillStyle = '#4a3420'; c.beginPath(); c.arc(x + s / 2, y + s - 9, 4, Math.PI, 0); c.fill(); c.fillRect(x + s / 2 - 4, y + s - 9, 8, 6);
+      break;
+    }
+    case 'ironmine': {
+      c.fillStyle = '#6d625a'; c.beginPath(); c.moveTo(x + 2, y + s - 4); c.lineTo(x + 10, y + 10); c.lineTo(x + s - 10, y + 6); c.lineTo(x + s - 2, y + s - 4); c.closePath(); c.fill(); // rock
+      c.fillStyle = '#1e1814'; c.beginPath(); c.arc(x + s / 2, y + s - 8, 10, Math.PI, 0); c.fill(); c.fillRect(x + s / 2 - 10, y + s - 8, 20, 4); // shaft
+      c.strokeStyle = '#8a5a2b'; c.lineWidth = 3; c.beginPath(); c.moveTo(x + s / 2 - 11, y + s - 4); c.lineTo(x + s / 2 - 11, y + s - 18); c.lineTo(x + s / 2 + 11, y + s - 18); c.lineTo(x + s / 2 + 11, y + s - 4); c.stroke();
+      c.fillStyle = shade(col, 0.85); c.fillRect(x + 4, y + 4, 10, 6);
+      c.fillStyle = '#7a4f40'; for (let k = 0; k < 3; k++) circle(c, x + s - 12 + k * 3, y + s - 6 - (k % 2) * 2, 2.5); // ore pile
       break;
     }
     case 'toolmaker': {

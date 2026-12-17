@@ -64,10 +64,15 @@ function think(state, p, ai) {
   else if (vills.length >= 14 && has('barracks').length && !building.length) {
     // tools first (army), then bread (citizens); cloth + chapel once citizens live here (townhouses)
     const citizens = bs.some(b => b.type === 'house' && b.tier >= 1);
-    const plan = [['toolmaker', 1], ['mill', 1], ['bakery', 1], ...(citizens ? [['chapel', 1], ['mill', 2], ['bakery', 2], ['sheepfarm', 2], ['weaver', 1]] : [])];
+    const plan = [['ironmine', 1], ['toolmaker', 1], ['mill', 1], ['bakery', 1], ...(citizens ? [['chapel', 1], ['mill', 2], ['bakery', 2], ['sheepfarm', 2], ['weaver', 1]] : [])];
     for (const [t, n] of plan) {
       if (has(t).length >= n) continue;
-      if (canAfford(state, p, BUILDINGS[t].cost)) build(state, p, t, base, vills, 4);
+      if (!canAfford(state, p, BUILDINGS[t].cost)) break;
+      if (t === 'ironmine') {
+        // next to the nearest iron deposit (inside our territory)
+        const iron = findNearestResource(state.map, base[0], base[1], 'iron', 20);
+        if (iron) build(state, p, t, [iron.tx + 0.5, iron.ty + 0.5], vills, 0, 0);
+      } else build(state, p, t, base, vills, 4);
       break;
     }
   }
@@ -113,7 +118,6 @@ function think(state, p, ai) {
       if (ratio < worst) { worst = ratio; pick = r; }
     }
     if (wantStone && counts.stone < 2) pick = 'stone';
-    else if (has('toolmaker').length && counts.iron < 2 && res.iron < 60) pick = 'iron';
     if (pick === 'food' && assignFood(state, p, v, base, bs, res)) { counts.food++; continue; }
     if (pick === 'food') pick = 'wood';
     const from = pick === 'wood' && has('storehouse').find(b => b.done) ? centerOf(has('storehouse').find(b => b.done)) : base;
@@ -215,8 +219,8 @@ function assignFood(state, p, v, base, bs, res) {
   return false;
 }
 
-function build(state, p, type, near, vills, minR) {
-  let spot = findSpot(state, p, type, near, 1, minR);
+function build(state, p, type, near, vills, minR, gap = 1) {
+  let spot = findSpot(state, p, type, near, gap, minR);
   if (!spot && type !== 'storehouse') {
     // territory is full: expand with a Storehouse towards the middle of the map, then try again later
     const stores = state.ents.filter(e => e.type === 'storehouse' && e.owner === p && !e.dead).length;

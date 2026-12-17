@@ -1,35 +1,42 @@
-// Production chain test: wheat field -> mill -> bakery -> bread; iron + wood -> toolmaker -> tools.
-import { newGame, update, addBuilding, spawnUnit, cmdFarm, cmdWork, cmdSetCrop, cmdGather, cmdPlaceBuilding, activeWorker } from '../js/sim.js';
+// Production chain test with supply routes:
+// wheat field -(farmer)-> mill -(cart)-> bakery -(cart)-> storehouse; iron mine -> toolmaker (+ wood fetched from the store).
+import { newGame, update, addBuilding, spawnUnit, cmdFarm, cmdWork, cmdSetCrop, cmdGather, canPlace, placeProblem } from '../js/sim.js';
+import { toggleRoute, linkedSuppliers } from '../js/economy.js';
 import { findNearestResource } from '../js/map.js';
+import { R } from '../js/config.js';
 const s = newGame(31, { aiMode: 'friendly' });
 s.explored.fill(1);
 const tc = s.ents.find(e => e.type === 'towncenter' && e.owner === 0);
 const pl = s.players[0];
 Object.assign(pl.res, { wood: 1000, stone: 500 });
-const spot = (type, near) => { for (let r = 2; r < 12; r++) for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) { const x = near[0] + dx, y = near[1] + dy; if (cmdPlaceBuilding.length && canPlace(type, x, y)) return [x, y]; } };
-import { canPlace as cp } from '../js/sim.js';
-const canPlace = (t, x, y) => cp(s, t, x, y, 0, { gap: 1 });
-const at = [tc.tx + 1, tc.ty + 1];
-const mk = t => { const [x, y] = spot(t, at); return addBuilding(s, t, 0, x, y, true); };
-const field = mk('farm'); cmdSetCrop(s, field.id, 'wheat');
-const mill = mk('mill'), bakery = mk('bakery'), tools = mk('toolmaker');
-const v = (k) => spawnUnit(s, 'villager', 0, tc.tx + 4.5 + k * 0.3, tc.ty + 1.5);
-const farmer = v(0), w1 = v(1), w2 = v(2), w3 = v(3), miner = v(4);
-cmdFarm(s, [farmer.id], field.id);
-cmdWork(s, [w1.id], mill.id); cmdWork(s, [w2.id], bakery.id); cmdWork(s, [w3.id], tools.id);
+const run = sec => { for (let t = 0; t < sec; t += 0.05) update(s, 0.05); };
+const spot = (type, near, gap = 1) => { for (let r = 1; r < 14; r++) for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) { const x = near[0] + dx, y = near[1] + dy; if (canPlace(s, type, x, y, 0, { gap })) return [x, y]; } };
+const mk = (t, near = [tc.tx + 1, tc.ty + 1], gap = 1) => { const [x, y] = spot(t, near, gap); return addBuilding(s, t, 0, x, y, true); };
+const v = k => spawnUnit(s, 'villager', 0, tc.tx + 4.5 + k * 0.3, tc.ty + 1.5);
+
+const mill = mk('mill');
+const field = mk('farm', [mill.tx, mill.ty]); cmdSetCrop(s, field.id, 'wheat');   // wheat field links itself to the mill
+const bakery = mk('bakery');                                                   // links the mill as supplier
 const iron = findNearestResource(s.map, tc.tx, tc.ty, 'iron', 20);
-cmdGather(s, [miner.id], iron.tx, iron.ty);
-// a second villager sent to the busy mill gets nothing (only one mill)
-const extra = v(5);
-const waiting = cmdWork(s, [extra.id], mill.id);
-const log = [];
-for (let t = 0; t <= 240; t += 0.05) {
-  update(s, 0.05);
-  if (Math.abs(t % 60) < 0.025 && t > 1) log.push(`${t.toFixed(0)}s wheat ${pl.res.wheat|0} flour ${pl.res.flour|0} bread ${pl.res.bread|0} iron ${pl.res.iron|0} tools ${pl.res.tools|0} | mill ${mill.status} bakery ${bakery.status} tools ${tools.status} | carts ${s.carts.length}`);
-}
-console.log(log.join('\n'));
-console.log('extra villager at busy mill: waiting', waiting, '| mill worker', activeWorker(s, mill) === w1);
-// no store nearby -> nostore
-const far = addBuilding(s, 'mill', 0, 34, 20, true); const w4 = spawnUnit(s, 'villager', 0, 33.5, 22.5); cmdWork(s, [w4.id], far.id);
-for (let t = 0; t < 20; t += 0.05) update(s, 0.05);
-console.log('mill far from any storehouse:', far.status);
+console.log('mine away from iron ->', placeProblem(s, 'ironmine', tc.tx + 4, tc.ty - 6, 0), '| villager sent to iron ->', cmdGather(s, [v(9).id], iron.tx, iron.ty));
+const mine = mk('ironmine', [iron.tx, iron.ty], 0);
+const tools = mk('toolmaker', [mine.tx, mine.ty]);
+console.log('auto links: field→mill', field.deliverTo === mill.id, '| mill→bakery', mill.deliverTo === bakery.id, '| mine→toolmaker', mine.deliverTo === tools.id);
+
+cmdFarm(s, [v(0).id], field.id);
+cmdWork(s, [v(1).id], mill.id); cmdWork(s, [v(2).id], bakery.id); cmdWork(s, [v(3).id], mine.id); cmdWork(s, [v(4).id], tools.id);
+run(240);
+console.log(`after 4 min: bread ${pl.res.bread | 0} tools ${pl.res.tools | 0} | wheat in stock ${pl.res.wheat | 0} (mill store ${mill.inStock.wheat | 0}) | flour in stock ${pl.res.flour | 0} (bakery store ${bakery.inStock.flour | 0}) | iron in stock ${pl.res.iron | 0}`);
+console.log('statuses: mill', mill.status, '| bakery', bakery.status, '| mine', mine.status, '| toolmaker', tools.status);
+
+// unlink the mill from the bakery: flour now goes to the storehouse, bakery fetches it from there
+toggleRoute(s, mill.id, bakery.id);
+const flour0 = pl.res.flour;
+run(60);
+console.log('mill unlinked: bakery suppliers', linkedSuppliers(s, bakery).length, '| bakery still working', bakery.status, '| bread', pl.res.bread | 0);
+
+// a mill with no fields fetches wheat from the storehouse
+const mill2 = mk('mill', [tc.tx - 4, tc.ty - 4]); cmdWork(s, [v(5).id], mill2.id);
+pl.res.wheat = 20;
+run(40);
+console.log('mill without fields: fetched wheat, made flour ->', mill2.status, 'store wheat left', pl.res.wheat | 0);

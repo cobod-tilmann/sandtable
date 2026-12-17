@@ -1,9 +1,9 @@
 // Game simulation: state, entities, commands and the per-frame update.
 // No DOM access here, so it can also run headless (node) for testing.
-import { GOALS, MAP_W, MAP_H, UNITS, BUILDINGS, TILE_RES, R, CARRY, FARM_RATE, START_RES, POP_MAX, INTERACT, HELP_RADIUS, RES_TYPES } from './config.js';
+import { IN_CAP, GOALS, MAP_W, MAP_H, UNITS, BUILDINGS, TILE_RES, R, CARRY, FARM_RATE, START_RES, POP_MAX, INTERACT, HELP_RADIUS, RES_TYPES } from './config.js';
 import { generateMap, passable, idx, inBounds, TC_POS, findNearestResource } from './map.js';
 import { findPath } from './path.js';
-import { updateEconomy, updateProduction, computeTerritory, inTerritory, initHouse } from './economy.js';
+import { updateEconomy, updateProduction, computeTerritory, inTerritory, initHouse, autoLink, deliveryTarget, receive } from './economy.js';
 
 const SAVE_VERSION = 2;
 
@@ -107,7 +107,7 @@ export function addBuilding(state, type, owner, tx, ty, done = false) {
   const def = BUILDINGS[type];
   const b = { id: state.nextId++, kind: 'b', type, owner, tx, ty, size: def.size, hp: done ? def.hp : 1, progress: done ? 1 : 0, done, queue: [], rally: null, cd: 0 };
   if (type === 'house') initHouse(b);
-  if (done) state.territoryDirty = true;
+  if (done) { state.territoryDirty = true; autoLink(state, b); }
   if (type === 'farm') {
     b.food = def.food; b.farmer = 0; b.sow = null; b.fallow = false; b.crop = 'food';
     const n = connectedFarms(state, b).find(f => f !== b);
@@ -189,8 +189,15 @@ export function canPlace(state, type, tx, ty, owner, opts = {}) { return !placeP
 // null if the building can go there, otherwise 'blocked' | 'territory'
 export function placeProblem(state, type, tx, ty, owner, opts = {}) {
   if (!canPlaceTiles(state, type, tx, ty, opts)) return 'blocked';
+  const mine = BUILDINGS[type].prod && BUILDINGS[type].prod.mine;
+  if (mine && !touchesRes(state, tx, ty, BUILDINGS[type].size, mine)) return 'nodeposit';
   if (!inTerritory(state, type, tx, ty, owner)) return 'territory';
   return null;
+}
+
+function touchesRes(state, tx, ty, s, code) {
+  for (let y = ty - 1; y <= ty + s; y++) for (let x = tx - 1; x <= tx + s; x++) if (inBounds(x, y) && state.map.res[idx(x, y)] === code) return true;
+  return false;
 }
 
 function canPlaceTiles(state, type, tx, ty, { gap = 0, needExplored = false } = {}) {
@@ -213,7 +220,7 @@ function canPlaceTiles(state, type, tx, ty, { gap = 0, needExplored = false } = 
 export function cmdPlaceBuilding(state, owner, type, tx, ty, builderIds, { queue = false } = {}) {
   const def = BUILDINGS[type];
   const problem = placeProblem(state, type, tx, ty, owner, { needExplored: owner === 0 });
-  if (problem) return { ok: false, reason: problem === 'territory' ? 'Outside your territory' : 'Cannot build there' };
+  if (problem) return { ok: false, reason: problem === 'territory' ? 'Outside your territory' : problem === 'nodeposit' ? 'Must touch an iron deposit' : 'Cannot build there' };
   if (!canAfford(state, owner, def.cost)) return { ok: false, reason: 'Not enough ' + missing(state, owner, def.cost).join(' & ') };
   pay(state, owner, def.cost);
   const b = addBuilding(state, type, owner, tx, ty, false);
@@ -286,6 +293,7 @@ export function cmdGather(state, ids, tx, ty) {
   const t = state.map.res[idx(tx, ty)];
   if (!t) return;
   const res = TILE_RES[t].res;
+  if (res === 'iron') return 'mine-only'; // iron is dug by an Iron Mine built next to the deposit
   for (const u of clearQueues(units(state, ids))) {
     if (u.type !== 'villager') { cmdMove(state, [u.id], tx + 0.5, ty + 0.5); continue; }
     if (u.carry.res !== res) u.carry = { res, n: 0 };
@@ -339,7 +347,9 @@ export function cmdBuild(state, ids, bid) {
 // Switch what a field grows: 'food' (eaten directly) or 'wheat' (for the mill). Applies to the field only.
 export function cmdSetCrop(state, fid, crop) {
   const f = get(state, fid);
-  if (f && f.type === 'farm') f.crop = crop;
+  if (!f || f.type !== 'farm') return;
+  f.crop = crop;
+  if (crop === 'wheat') autoLink(state, f); else f.deliverTo = null;
 }
 
 // Production buildings: one worker each, same hand-over rules as fields.
@@ -586,7 +596,7 @@ function updateUnit(state, u, dt) {
       const b = get(state, t.id);
       if (!b || !b.done) { u.task = null; break; }
       const r = approach(state, u, rectOf(b), INTERACT, dt);
-      if (r === 'arrived') { deposit(state, u); u.task = null; }
+      if (r === 'arrived') { deposit(state, u, b); u.task = null; }
       else if (r === 'fail') u.task = null;
       break;
     }
@@ -701,8 +711,11 @@ function nearestDropoff(state, u, res) {
   return best;
 }
 
-function deposit(state, u) {
-  if (u.carry.n > 0 && u.carry.res) state.players[u.owner].res[u.carry.res] += u.carry.n;
+function deposit(state, u, b) {
+  if (u.carry.n > 0 && u.carry.res) {
+    if (b) receive(state, b, u.carry.res, u.carry.n);
+    else state.players[u.owner].res[u.carry.res] += u.carry.n;
+  }
   u.carry.n = 0; u.acc = 0;
 }
 
@@ -711,7 +724,14 @@ function goDrop(state, u, t, dt) {
   if (!b || b.dead) { t.drop = 0; return 'none'; }
   t.drop = b.id;
   const r = approach(state, u, rectOf(b), INTERACT, dt);
-  if (r === 'arrived') { deposit(state, u); t.drop = 0; return 'done'; }
+  if (r === 'arrived') {
+    // a production building filled up meanwhile: take it on to a storehouse instead
+    if (BUILDINGS[b.type].prod && ((b.inStock && b.inStock[u.carry.res]) || 0) + u.carry.n > IN_CAP) {
+      const store = nearestDropoff(state, u, u.carry.res);
+      if (store) { t.drop = store.id; u.path = null; return 'moving'; }
+    }
+    deposit(state, u, b); t.drop = 0; return 'done';
+  }
   if (r === 'fail') { t.drop = 0; return 'none'; }
   return 'moving';
 }
@@ -782,6 +802,8 @@ function doFarm(state, u, t, dt) {
   if (f.farmer && f.farmer !== u.id) { const other = get(state, f.farmer); if (other && other.task && other.task.id === f.id) { u.task = null; return; } }
   f.farmer = u.id;
   if (t.ph === 'drop') {
+    // wheat: to the linked mill while its input store has room, otherwise to a storehouse
+    if (!t.drop && u.carry.n > 0) { const target = deliveryTarget(state, f, u.carry.res, u.carry.n); if (target && target.type !== 'storehouse' && target.type !== 'towncenter') t.drop = target.id; }
     const r = goDrop(state, u, t, dt);
     if (r === 'done') { if (t.thenIdle) u.task = null; else { t.ph = 'go'; u.path = null; } }
     else if (r === 'none') u.task = null;
@@ -835,6 +857,7 @@ function doBuild(state, u, t, dt) {
   b.hp = Math.min(def.hp, b.hp + def.hp * dt / def.buildTime);
   if (b.progress >= 1) {
     b.progress = 1; b.done = true; state.territoryDirty = true;
+    autoLink(state, b);
     recountPop(state);
     state.events.push({ type: 'built', owner: b.owner, building: b.type });
     afterBuild(state, u, b);
