@@ -1,6 +1,6 @@
 // Anno-style economy: territory, residents in houses, consumption, taxes, house upgrades.
 // Runs inside sim.update(); no DOM access.
-import { MAP_W, MAP_H, BUILDINGS, TERRITORY, TERRITORY_DEFAULT, FREE_PLACE, HOUSE_TIERS, CONSUME, GROW_TIME, LEAVE_TIME, UPGRADE_TIME, PROD_BUFFER, CART_SPEED, CART_RANGE, IN_CAP, ROUTE_RANGE, FETCH_MAX } from './config.js';
+import { HUT_BUFFER, MAP_W, MAP_H, BUILDINGS, TERRITORY, TERRITORY_DEFAULT, FREE_PLACE, HOUSE_TIERS, CONSUME, GROW_TIME, LEAVE_TIME, UPGRADE_TIME, PROD_BUFFER, CART_SPEED, CART_RANGE, IN_CAP, ROUTE_RANGE, FETCH_MAX } from './config.js';
 import { findPath } from './path.js';
 
 const N = MAP_W * MAP_H;
@@ -132,7 +132,8 @@ function tickPlayer(state, p, dt) {
 // ---------- production chains ----------
 // Every good moves physically:
 // - Suppliers (wheat fields, mills, sheep farms, iron mines) deliver to the consumer they are linked to
-//   (b.deliverTo) while its input store has room; otherwise to the nearest Storehouse / Town Center.
+//   (b.routes, a list), taking turns (round-robin): they don't know who needs what. If the receiver turns
+//   out to be full on arrival, the load goes on to the nearest Storehouse / Town Center.
 //   Field workers carry wheat themselves; buildings use their cart.
 // - A consumer's cart also fetches missing inputs from the storehouse.
 // - A building with a worker on site works for prod.time seconds once its input store holds a full
@@ -158,22 +159,29 @@ export function supplierCandidates(state, consumer) {
   return state.ents.filter(e => e.kind === 'b' && e.owner === consumer.owner && e.done && !e.dead && e !== consumer
     && (e.type === 'farm' ? ins.includes('wheat') : ins.includes(outputOf(e))) && dist(e, consumer) <= ROUTE_RANGE);
 }
-export const linkedSuppliers = (state, consumer) => state.ents.filter(e => e.deliverTo === consumer.id && !e.dead && e.done);
+// A supplier's receivers (ids). Older saves stored a single b.deliverTo.
+export function routesOf(b) {
+  if (!b.routes) { b.routes = b.deliverTo ? [b.deliverTo] : []; delete b.deliverTo; }
+  return b.routes;
+}
+export const linkedSuppliers = (state, consumer) => state.ents.filter(e => e.kind === 'b' && !e.dead && e.done && routesOf(e).includes(consumer.id));
+const liveRoutes = (state, b) => routesOf(b).filter(id => alive(state, id));
 
 // Toggle a route supplier -> consumer (used by the Routes mode). Returns true if now linked.
 export function toggleRoute(state, supplierId, consumerId) {
   const s = alive(state, supplierId), c = alive(state, consumerId);
   if (!s || !c || !supplierCandidates(state, c).includes(s)) return null;
-  if (s.deliverTo === c.id) { s.deliverTo = null; return false; }
+  const r = routesOf(s);
+  if (r.includes(c.id)) { s.routes = r.filter(id => id !== c.id); return false; }
   if (s.type === 'farm' && s.crop !== 'wheat') s.crop = 'wheat'; // linking a field to a mill makes it grow wheat
-  s.deliverTo = c.id; return true;
+  s.routes = [...liveRoutes(state, s), c.id]; return true;
 }
 
 // Called when a building is finished or a field switches to wheat.
 export function autoLink(state, b) {
   if (!b || b.dead || !b.done) return;
   const good = outputOf(b);
-  if (good && !alive(state, b.deliverTo)) {
+  if (good && !liveRoutes(state, b).length) {
     // supplier: deliver to the nearest consumer of this good in range
     let best = null, bd = Infinity;
     for (const e of state.ents) {
@@ -181,22 +189,22 @@ export function autoLink(state, b) {
       const d = dist(e, b);
       if (d <= ROUTE_RANGE && d < bd) { bd = d; best = e; }
     }
-    if (best) b.deliverTo = best.id;
+    if (best) b.routes = [best.id];
   }
   if (consumesSomething(b.type)) {
     // consumer: take unlinked suppliers in range
-    for (const s of supplierCandidates(state, b)) if (!alive(state, s.deliverTo) && (s.type !== 'farm' || s.crop === 'wheat')) s.deliverTo = b.id;
+    for (const s of supplierCandidates(state, b)) if (!liveRoutes(state, s).length && (s.type !== 'farm' || s.crop === 'wheat')) s.routes = [b.id];
   }
 }
 
 // Where a supplier should bring `n` of `good` now: its linked consumer if that has room, else a store.
+export const isFull = (b, good, n) => ((b.inStock && b.inStock[good]) || 0) + n > IN_CAP;
 export function deliveryTarget(state, from, good, n) {
-  const c = alive(state, from.deliverTo);
-  if (c && c.done && inputsOf(c.type).includes(good)) {
-    const have = (c.inStock && c.inStock[good]) || 0, incoming = c.incoming ? c.incoming[good] || 0 : 0;
-    if (have + incoming + n <= IN_CAP) return c;
-  }
-  return nearestStore(state, from);
+  const list = liveRoutes(state, from).map(id => state.byId.get(id)).filter(c => c.done && inputsOf(c.type).includes(good));
+  if (!list.length) return nearestStore(state, from);
+  const i = (from.rr || 0) % list.length;
+  from.rr = i + 1;
+  return list[i];
 }
 
 // Hand goods to a building: into its input store if it uses them, otherwise into the player's stock.
@@ -206,8 +214,17 @@ export function receive(state, b, good, n) {
 }
 
 function workerOnSite(state, b) {
-  const w = b.worker && state.byId.get(b.worker);
-  return !!(w && !w.dead && w.task && w.task.k === 'work' && w.task.id === b.id && w.task.ph === 'work');
+  return state.ents.some(w => w.kind === 'u' && !w.dead && w.task && w.task.k === 'work' && w.task.id === b.id && w.task.ph === 'work');
+}
+const hasWorkers = (state, b) => state.ents.some(w => w.kind === 'u' && !w.dead && w.task && w.task.k === 'work' && w.task.id === b.id);
+
+// any resource tile of `code` within `radius` of the building centre
+export function resourceInRadius(state, b, code, radius) {
+  const [cx, cy] = center(b);
+  for (let y = Math.max(0, Math.floor(cy - radius)); y <= Math.min(MAP_H - 1, Math.floor(cy + radius)); y++)
+    for (let x = Math.max(0, Math.floor(cx - radius)); x <= Math.min(MAP_W - 1, Math.floor(cx + radius)); x++)
+      if (state.map.res[y * MAP_W + x] === code && Math.hypot(x + 0.5 - cx, y + 0.5 - cy) <= radius) return true;
+  return false;
 }
 
 export function nearestStore(state, b) {
@@ -235,9 +252,6 @@ function sendCart(state, b, kind, target, good, n) {
   const { path } = findPath(state.map, fx, fy, { x: target.tx, y: target.ty, w: target.size, h: target.size, adjacent: true });
   const cart = { id: state.nextId++, kind, owner: b.owner, from: b.id, to: target.id, x: fx, y: fy + b.size / 2 - 0.2, path, back: false, good, n };
   b.cart = cart.id;
-  if (kind === 'deliver' && inputsOf(target.type).includes(good)) {
-    target.incoming = target.incoming || {}; target.incoming[good] = (target.incoming[good] || 0) + n;
-  }
   if (kind === 'fetch') { b.incoming = b.incoming || {}; b.incoming[good] = (b.incoming[good] || 0) + n; }
   state.carts.push(cart);
 }
@@ -263,9 +277,15 @@ export function updateProduction(state, dt) {
         if (need) sendCart(state, b, 'fetch', store, need[0], Math.min(FETCH_MAX, IN_CAP - (b.inStock[need[0]] || 0)));
       }
     }
+    // --- gathering huts: their workers do the work, the hut only stores and ships ---
+    const gather = BUILDINGS[b.type].gather;
+    if (gather) {
+      b.status = !hasWorkers(state, b) ? 'noworker' : (b.out || 0) >= HUT_BUFFER ? 'full' : !resourceInRadius(state, b, gather.code, gather.radius) ? 'notrees' : 'working';
+      continue;
+    }
     // --- production ---
     if (!workerOnSite(state, b)) { b.status = 'noworker'; continue; }
-    if (!nearestStore(state, b) && !alive(state, b.deliverTo)) { b.status = 'nostore'; continue; }
+    if (!nearestStore(state, b) && !liveRoutes(state, b).length) { b.status = 'nostore'; continue; }
     if (b.pt == null) {
       if (b.out >= PROD_BUFFER) { b.status = 'full'; continue; }
       if (prod.mine && mineTile(state, b, prod.mine) < 0) { b.status = 'depleted'; continue; }
@@ -301,7 +321,11 @@ export function updateProduction(state, dt) {
     if (!c.back) {
       const target = alive(state, c.to);
       if ((c.kind || 'deliver') === 'deliver') {
-        if (target && target.incoming && target.incoming[c.good]) target.incoming[c.good] = Math.max(0, target.incoming[c.good] - c.n);
+        if (target && inputsOf(target.type).includes(c.good) && isFull(target, c.good, c.n)) {
+          // receiver is full: take the load on to the storehouse
+          const store = nearestStore(state, target) || nearestStore(state, home || target);
+          if (store) { c.to = store.id; c.path = findPath(state.map, c.x, c.y, { x: store.tx, y: store.ty, w: store.size, h: store.size, adjacent: true }).path; continue; }
+        }
         if (target) receive(state, target, c.good, c.n);
         else state.players[c.owner].res[c.good] = (state.players[c.owner].res[c.good] || 0) + c.n; // target gone: still counts
         c.n = 0;

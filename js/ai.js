@@ -1,7 +1,7 @@
 // Simple scripted computer opponent. Uses the same commands as the player.
 import { UNITS, BUILDINGS, POP_MAX } from './config.js';
 import { TC_POS, findNearestResource } from './map.js';
-import { activeWorker, cmdWork, cmdSetCrop, atPeace, cmdRepair, cmdTrain, cmdPlaceBuilding, cmdGather, cmdFarm, cmdMove, canPlace, canAfford, centerOf, distToRect, rectOf } from './sim.js';
+import { activeWorkers, workerSlots, cmdWork, cmdSetCrop, atPeace, cmdRepair, cmdTrain, cmdPlaceBuilding, cmdGather, cmdFarm, cmdMove, canPlace, canAfford, centerOf, distToRect, rectOf } from './sim.js';
 
 const SHARE = { food: 0.5, wood: 0.32, gold: 0.18 };
 const ARMY_MAX = 30;
@@ -64,14 +64,14 @@ function think(state, p, ai) {
   else if (vills.length >= 14 && has('barracks').length && !building.length) {
     // tools first (army), then bread (citizens); cloth + chapel once citizens live here (townhouses)
     const citizens = bs.some(b => b.type === 'house' && b.tier >= 1);
-    const plan = [['ironmine', 1], ['toolmaker', 1], ['mill', 1], ['bakery', 1], ...(citizens ? [['chapel', 1], ['mill', 2], ['bakery', 2], ['sheepfarm', 2], ['weaver', 1]] : [])];
+    const plan = [['lumberjack', 1], ['ironmine', 1], ['toolmaker', 1], ['mill', 1], ['bakery', 1], ...(citizens ? [['chapel', 1], ['mill', 2], ['bakery', 2], ['sheepfarm', 2], ['weaver', 1]] : [])];
     for (const [t, n] of plan) {
       if (has(t).length >= n) continue;
       if (!canAfford(state, p, BUILDINGS[t].cost)) break;
-      if (t === 'ironmine') {
-        // next to the nearest iron deposit (inside our territory)
-        const iron = findNearestResource(state.map, base[0], base[1], 'iron', 20);
-        if (iron) build(state, p, t, [iron.tx + 0.5, iron.ty + 0.5], vills, 0, 0);
+      if (t === 'ironmine' || t === 'lumberjack') {
+        // next to the nearest iron deposit / forest (inside our territory)
+        const r = findNearestResource(state.map, base[0], base[1], t === 'ironmine' ? 'iron' : 'wood', 20);
+        if (r) build(state, p, t, [r.tx + 0.5, r.ty + 0.5], vills, t === 'ironmine' ? 0 : 2, t === 'ironmine' ? 0 : 1);
       } else build(state, p, t, base, vills, 4);
       break;
     }
@@ -79,7 +79,7 @@ function think(state, p, ai) {
 
   // --- production: workers and wheat fields ---
   for (const b of bs) {
-    if (!b.done || !BUILDINGS[b.type].prod || activeWorker(state, b)) continue;
+    if (!b.done || !BUILDINGS[b.type].prod || activeWorkers(state, b).length >= workerSlots(b)) continue;
     const cand = vills.filter(v => !v.task || v.task.k === 'gather' && v.task.res === 'wood');
     if (!cand.length) break;
     const [cx, cy] = centerOf(b);

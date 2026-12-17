@@ -1,8 +1,8 @@
 // Canvas rendering: terrain (pre-baked), buildings, units, fog, overlays and minimap.
 import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, R, PLAYER_COLORS, HOUSE_TIERS, RES_ICON } from './config.js';
 import { idx } from './map.js';
-import { isVisibleTo0, maxHp, centerOf } from './sim.js';
-import { houseInfo, supplierCandidates, linkedSuppliers } from './economy.js';
+import { isVisibleTo0, maxHp, centerOf, jobOf } from './sim.js';
+import { houseInfo, supplierCandidates, linkedSuppliers, routesOf } from './economy.js';
 
 const hash = (x, y, k = 0) => { let h = (x * 374761393 + y * 668265263 + k * 2147483647) | 0; h = (h ^ (h >>> 13)) * 1274126177; return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
 
@@ -134,7 +134,7 @@ export function createRenderer(canvas, mini) {
     us.sort((a, b) => a.y - b.y);
     for (const u of us) {
       if (sel.has(u.id)) selRing(ctx, u.x * TILE, u.y * TILE + 2, 11, 5);
-      drawUnit(ctx, u, now);
+      drawUnit(ctx, u, now, jobOf(state, u));
     }
     // chimney smoke (working workshops, townhouses, town centers)
     for (const b of bs) {
@@ -272,8 +272,7 @@ function drawRoutes(c, state, ui, now) {
       const b = state.byId.get(id);
       if (!b || b.kind !== 'b') continue;
       for (const s of linkedSuppliers(state, b)) pairs.push([s, b]);
-      const to = b.deliverTo && state.byId.get(b.deliverTo);
-      if (to && !to.dead) pairs.push([b, to]);
+      for (const id of routesOf(b)) { const to = state.byId.get(id); if (to && !to.dead) pairs.push([b, to]); }
     }
   }
   for (const [a, b] of pairs) {
@@ -309,7 +308,7 @@ function serviceRing(c, cx, cy, r) {
   c.fillStyle = 'rgba(255,230,150,0.07)'; c.fill();
 }
 function prodBubble(b) {
-  return { noworker: '👷', nostore: '📦', full: '⏸️', depleted: '🚫', noinput: b.missing && RES_ICON[b.missing[0]] }[b.status] || null;
+  return { noworker: '👷', nostore: '📦', full: '⏸️', depleted: '🚫', notrees: '🌲', noinput: b.missing && RES_ICON[b.missing[0]] }[b.status] || null;
 }
 function drawCart(c, cart, now) {
   const x = cart.x * TILE, y = cart.y * TILE;
@@ -392,7 +391,46 @@ function shade(hex, f) {
   return `rgb(${ch(16)},${ch(8)},${ch(0)})`;
 }
 
-function drawUnit(c, u, now) {
+// Work clothes: hat style, apron colour, tool
+const DRESS = {
+  none:     { hat: 'straw', tool: 'hammer' },
+  Farmer:   { hat: 'wide', tool: 'scythe' },
+  Logger:   { hat: 'redcap', tool: 'axe', toolAlways: true, apron: '#6d4b2a' },
+  Miner:    { hat: 'helmet', tool: 'pick', toolAlways: true, apron: '#55504a' },
+  Miller:   { hat: 'whitecap', tool: 'sack', apron: '#efe9dc' },
+  Baker:    { hat: 'toque', tool: 'peel', apron: '#f4f0e6' },
+  Smith:    { hat: 'dark', tool: 'hammer', apron: '#5a3d22' },
+  Shepherd: { hat: 'greenhood', tool: 'crook', toolAlways: true },
+  Weaver:   { hat: 'scarf', tool: 'none', apron: '#8e6aa8' },
+};
+function drawHat(c, h) {
+  switch (h) {
+    case 'wide': c.fillStyle = '#e3c25a'; c.beginPath(); c.ellipse(0, -18.5, 6.5, 2, 0, 0, Math.PI * 2); c.fill(); c.beginPath(); c.arc(0, -19, 2.8, Math.PI, 0); c.fill(); break;
+    case 'redcap': c.fillStyle = '#b8342c'; c.beginPath(); c.arc(0, -17.5, 3.8, Math.PI, 0); c.fill(); c.fillRect(-1, -22.5, 2, 2); break;
+    case 'helmet': c.fillStyle = '#5b5e63'; c.beginPath(); c.arc(0, -17.5, 4.2, Math.PI, 0); c.fill(); c.fillStyle = '#ffd34d'; circle(c, 0, -20, 1.3); break;
+    case 'whitecap': c.fillStyle = '#f4f1ea'; c.beginPath(); c.ellipse(0, -19, 4.4, 2.2, 0, 0, Math.PI * 2); c.fill(); break;
+    case 'toque': c.fillStyle = '#ffffff'; c.fillRect(-3, -25, 6, 6); circle(c, 0, -25, 3.5); break;
+    case 'dark': c.fillStyle = '#3a3330'; c.beginPath(); c.arc(0, -17.5, 3.8, Math.PI, 0); c.fill(); break;
+    case 'greenhood': c.fillStyle = '#5a7d3a'; c.beginPath(); c.arc(0, -16.5, 4.6, Math.PI * 0.95, Math.PI * 2.05); c.fill(); break;
+    case 'scarf': c.fillStyle = '#7a4a8a'; c.beginPath(); c.arc(0, -17, 4, Math.PI, 0); c.fill(); c.fillRect(2.5, -17, 2, 4); break;
+    default: c.fillStyle = '#c9a25a'; c.beginPath(); c.ellipse(0, -18.5, 5, 1.8, 0, 0, Math.PI * 2); c.fill();
+  }
+}
+function drawTool(c, t) {
+  c.fillStyle = '#6b4a2b';
+  switch (t) {
+    case 'axe': c.fillRect(-0.75, -10, 1.5, 10); c.fillStyle = '#b9bec6'; c.beginPath(); c.moveTo(0.5, -10); c.lineTo(4.5, -11); c.lineTo(4.5, -6.5); c.lineTo(0.5, -7.5); c.fill(); break;
+    case 'pick': c.fillRect(-0.75, -10, 1.5, 10); c.fillStyle = '#9aa0a8'; c.beginPath(); c.moveTo(-5, -9); c.quadraticCurveTo(0, -12.5, 5, -9); c.lineTo(5, -8); c.quadraticCurveTo(0, -11, -5, -8); c.fill(); break;
+    case 'scythe': c.fillRect(-0.75, -12, 1.5, 12); c.strokeStyle = '#c9ced6'; c.lineWidth = 1.3; c.beginPath(); c.moveTo(0, -12); c.quadraticCurveTo(6, -12, 7, -8); c.stroke(); break;
+    case 'crook': c.strokeStyle = '#7a5230'; c.lineWidth = 1.3; c.beginPath(); c.moveTo(0, 2); c.lineTo(0, -12); c.arc(2, -12, 2, Math.PI, 0); c.stroke(); break;
+    case 'peel': c.fillRect(-0.6, -11, 1.2, 11); c.fillStyle = '#c49a5a'; c.fillRect(-2.5, -13, 5, 3); break;
+    case 'sack': c.fillStyle = '#e8dfca'; c.beginPath(); c.ellipse(0, -5, 3, 3.5, 0, 0, Math.PI * 2); c.fill(); break;
+    case 'none': break;
+    default: c.fillRect(-0.75, -9, 1.5, 9); c.fillStyle = '#9aa0a8'; c.fillRect(-2.5, -10, 5, 2.5);
+  }
+}
+
+function drawUnit(c, u, now, job) {
   const def = UNITS[u.type];
   const col = PLAYER_COLORS[u.owner];
   const x = u.x * TILE, y = u.y * TILE;
@@ -440,13 +478,14 @@ function drawUnit(c, u, now) {
     c.strokeStyle = 'rgba(240,240,240,0.7)'; c.lineWidth = 0.6;
     c.beginPath(); c.moveTo(4 + Math.cos(-1.2) * 7, -9 + Math.sin(-1.2) * 7); c.lineTo(4 + Math.cos(1.2) * 7, -9 + Math.sin(1.2) * 7); c.stroke();
   } else {
-    // villager: hat + tool when working
-    c.fillStyle = '#c9a25a'; c.beginPath(); c.ellipse(0, -18.5, 5, 1.8, 0, 0, Math.PI * 2); c.fill();
-    if (u.working) {
-      const a = Math.sin(now / 120 + u.id) * 0.8;
+    // villager: clothes and tool by job
+    const d = DRESS[job] || DRESS.none;
+    if (d.apron) { c.fillStyle = d.apron; c.fillRect(-4, -8, 8, 5); }
+    drawHat(c, d.hat);
+    if (u.working || d.toolAlways) {
+      const a = u.working ? Math.sin(now / 120 + u.id) * 0.8 : 0.6;
       c.save(); c.translate(4, -9); c.rotate(-0.5 + a);
-      c.fillStyle = '#6b4a2b'; c.fillRect(-0.75, -9, 1.5, 9);
-      c.fillStyle = '#9aa0a8'; c.fillRect(-2.5, -10, 5, 2.5);
+      drawTool(c, d.tool);
       c.restore();
     }
     if (u.carry && u.carry.n > 0) {
@@ -458,6 +497,7 @@ function drawUnit(c, u, now) {
   if (u.swing > 0) u.swing -= 1 / 60;
 }
 
+const SIGN = { mill: RES_ICON.flour, bakery: RES_ICON.bread, toolmaker: RES_ICON.tools, ironmine: RES_ICON.iron, weaver: RES_ICON.cloth, sheepfarm: RES_ICON.wool, lumberjack: RES_ICON.wood, storehouse: '📦', barracks: '⚔️', chapel: '⛪' };
 function drawBuilding(c, b, now) {
   const def = BUILDINGS[b.type];
   const col = PLAYER_COLORS[b.owner];
@@ -543,6 +583,18 @@ function drawBuilding(c, b, now) {
       c.fillStyle = '#4a3420'; c.beginPath(); c.arc(x + s / 2, y + s - 9, 4, Math.PI, 0); c.fill(); c.fillRect(x + s / 2 - 4, y + s - 9, 8, 6);
       break;
     }
+    case 'lumberjack': {
+      c.fillStyle = '#7b5530'; c.fillRect(x + 4, y + s * 0.42, s - 18, s * 0.58 - 4);              // log cabin
+      c.strokeStyle = 'rgba(0,0,0,0.25)'; c.lineWidth = 1;
+      for (let k = 0; k < 4; k++) { c.beginPath(); c.moveTo(x + 4, y + s * 0.48 + k * 6); c.lineTo(x + s - 14, y + s * 0.48 + k * 6); c.stroke(); }
+      c.fillStyle = shade(col, 0.75); c.beginPath(); c.moveTo(x + 1, y + s * 0.45); c.lineTo(x + (s - 10) / 2, y + 12); c.lineTo(x + s - 11, y + s * 0.45); c.closePath(); c.fill();
+      c.fillStyle = '#4a3420'; c.fillRect(x + 12, y + s - 13, 7, 9);
+      // log pile grows with stored wood
+      const logs = Math.min(6, Math.ceil((b.out || 0) / 8));
+      for (let k = 0; k < logs; k++) { const lx = x + s - 11 + (k % 2) * 5, ly = y + s - 6 - Math.floor(k / 2) * 4; c.fillStyle = '#8a5a2b'; circle(c, lx, ly, 2.4); c.fillStyle = '#d9b77a'; circle(c, lx, ly, 1.2); }
+      c.fillStyle = '#6b4a2b'; c.fillRect(x + s - 9, y + 10, 6, 5); c.fillStyle = '#b9bec6'; c.fillRect(x + s - 6, y + 6, 1.5, 5); // stump + axe
+      break;
+    }
     case 'ironmine': {
       c.fillStyle = '#6d625a'; c.beginPath(); c.moveTo(x + 2, y + s - 4); c.lineTo(x + 10, y + 10); c.lineTo(x + s - 10, y + 6); c.lineTo(x + s - 2, y + s - 4); c.closePath(); c.fill(); // rock
       c.fillStyle = '#1e1814'; c.beginPath(); c.arc(x + s / 2, y + s - 8, 10, Math.PI, 0); c.fill(); c.fillRect(x + s / 2 - 10, y + s - 8, 20, 4); // shaft
@@ -606,6 +658,15 @@ function drawBuilding(c, b, now) {
         c.fillStyle = '#7a5230'; c.fillRect(x + s - 14, y + s - 12, 9, 9); c.fillRect(x + 5, y + s - 11, 8, 8);
       }
     }
+  }
+  // small sign with what the building makes
+  const sign = SIGN[b.type];
+  if (sign && b.done) {
+    const sx = x + s - 9, sy = y + s * 0.42;
+    c.fillStyle = '#f3e6c4'; c.strokeStyle = '#5a4026'; c.lineWidth = 1.2;
+    c.beginPath(); c.arc(sx, sy, 6.5, 0, Math.PI * 2); c.fill(); c.stroke();
+    c.font = '8px -apple-system, "Apple Color Emoji", "Segoe UI Emoji", sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillText(sign, sx, sy + 0.5);
   }
   if (!b.done) {
     c.strokeStyle = '#6b4a2b'; c.lineWidth = 1.5;

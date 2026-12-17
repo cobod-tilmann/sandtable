@@ -1,7 +1,7 @@
 // Production chain test with supply routes:
 // wheat field -(farmer)-> mill -(cart)-> bakery -(cart)-> storehouse; iron mine -> toolmaker (+ wood fetched from the store).
 import { newGame, update, addBuilding, spawnUnit, cmdFarm, cmdWork, cmdSetCrop, cmdGather, canPlace, placeProblem } from '../js/sim.js';
-import { toggleRoute, linkedSuppliers } from '../js/economy.js';
+import { toggleRoute, linkedSuppliers, routesOf } from '../js/economy.js';
 import { findNearestResource } from '../js/map.js';
 import { R } from '../js/config.js';
 const s = newGame(31, { aiMode: 'friendly' });
@@ -21,7 +21,7 @@ const iron = findNearestResource(s.map, tc.tx, tc.ty, 'iron', 20);
 console.log('mine away from iron ->', placeProblem(s, 'ironmine', tc.tx + 4, tc.ty - 6, 0), '| villager sent to iron ->', cmdGather(s, [v(9).id], iron.tx, iron.ty));
 const mine = mk('ironmine', [iron.tx, iron.ty], 0);
 const tools = mk('toolmaker', [mine.tx, mine.ty]);
-console.log('auto links: field→mill', field.deliverTo === mill.id, '| mill→bakery', mill.deliverTo === bakery.id, '| mine→toolmaker', mine.deliverTo === tools.id);
+console.log('auto links: field→mill', routesOf(field).includes(mill.id), '| mill→bakery', routesOf(mill).includes(bakery.id), '| mine→toolmaker', routesOf(mine).includes(tools.id));
 
 cmdFarm(s, [v(0).id], field.id);
 cmdWork(s, [v(1).id], mill.id); cmdWork(s, [v(2).id], bakery.id); cmdWork(s, [v(3).id], mine.id); cmdWork(s, [v(4).id], tools.id);

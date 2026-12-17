@@ -25,7 +25,9 @@ After the first launch it runs fully offline.
 - **Territory**: most buildings must stand inside your dashed border. Every finished building claims land around it (Town Center 10, Storehouse 7, Chapel 5, Tower 4, others 3, fields 2). Town Centers, Storehouses and Watch Towers can be built anywhere explored.
 - **Residents** move into houses while their needs are met and pay taxes (gold). Huts (4, food) → Citizen houses (8, + bread) → Townhouses (12, + cloth + chapel). No food → residents leave.
 - **Production chains**: fields grow food or wheat; Mill (wheat → flour), Bakery (flour → bread), Iron Mine (touching an iron deposit), Toolmaker (iron + wood → tools). One worker each. Men-at-Arms and Crossbowmen need tools.
-- **Supply routes**: suppliers deliver to a linked building (field → mill → bakery, sheep farm → weaver, iron mine → toolmaker), linked automatically within 12 tiles and editable via 🔗 Routes. When the receiver's input store (10) is full, goods go to the storehouse; carts fetch missing inputs from there.
+- **Supply routes**: suppliers deliver to linked buildings (field → mill → bakery, sheep farm → weaver, iron mine / lumberjack → toolmaker), linked automatically within 12 tiles and editable via 🔗 Routes. A supplier with several receivers takes turns; a load that finds its receiver full (input store 10) goes on to the storehouse. Carts fetch missing inputs from the storehouse.
+- **Lumberjack Hut**: two villagers become loggers (1.5× faster, carry 15) felling trees within 6 tiles.
+- **Jobs**: villagers assigned to a field or building are locked (🔒) until released (🔓) and wear their job's clothes.
 - **Townhouses**: Sheep Farm (wool) → Weaver (cloth); a Chapel serves houses within 10 tiles. Citizen houses become Townhouses with cloth, a chapel nearby, 40 wood and 2 tools.
 - **New game**: enemy Friendly/Aggressive and goal Conquest / 100 residents / 200 residents.
 - v0.1 is kept on branch `release/v0.1`.
@@ -56,6 +58,6 @@ Note: on iPhone the Home Screen app and Safari have separate storage, and removi
 ## Development
 
 Serve the folder locally (`python3 -m http.server`) and open `http://localhost:8000`.
-Headless AI-vs-AI smoke test: `node tools/headless.js [seed] [minutes]`. Unit crowding test: `node tools/crowd.js`. Farm/resow test: `node tools/farm.js`. Friendly AI + farm handover test: `node tools/peace.js`. Construction test: `node tools/build.js`. AI repair test: `node tools/airepair.js`. Town economy test: `node tools/town.js`. Production chain test: `node tools/chain.js`.
+Headless AI-vs-AI smoke test: `node tools/headless.js [seed] [minutes]`. Unit crowding test: `node tools/crowd.js`. Farm/resow test: `node tools/farm.js`. Friendly AI + farm handover test: `node tools/peace.js`. Construction test: `node tools/build.js`. AI repair test: `node tools/airepair.js`. Town economy test: `node tools/town.js`. Production chain test: `node tools/chain.js`. Lumberjack + round-robin test: `node tools/logger.js`.
 
 **When you deploy changes, bump `CACHE` in `sw.js`** (and `VERSION` in `js/main.js`). Installed copies check for a new version on start and whenever they come back to the foreground, then save and reload by themselves.

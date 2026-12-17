@@ -47,13 +47,16 @@ export const BUILDINGS = {
   sheepfarm:  { name: 'Sheep Farm',  short: 'Sheep', size: 2, hp: 300, sight: 3, cost: { wood: 80 }, buildTime: 20, armor: 1, prod: { in: {}, out: { wool: 1 }, time: 12 } },
   weaver:     { name: 'Weaver',      size: 2, hp: 400, sight: 3, cost: { wood: 100, stone: 30 }, buildTime: 25, armor: 2, prod: { in: { wool: 2 }, out: { cloth: 1 }, time: 12 } },
   chapel:     { name: 'Chapel',      size: 2, hp: 600, sight: 4, cost: { wood: 120, stone: 80 }, buildTime: 40, armor: 3, service: 10 },
+  // gathering hut: its workers (loggers) fell trees within `radius` and bring the wood to the hut
+  lumberjack: { name: 'Lumberjack Hut', short: 'Lumber', size: 2, hp: 300, sight: 5, cost: { wood: 60 }, buildTime: 20, armor: 1, workers: 2,
+                prod: { in: {}, out: { wood: 1 }, time: 0 }, gather: { code: 1, res: 'wood', radius: 6, rateMul: 1.5, carry: 15 } },
   ironmine:   { name: 'Iron Mine',   short: 'Mine', size: 2, hp: 400, sight: 3, cost: { wood: 80, stone: 20 }, buildTime: 25, armor: 2, prod: { in: {}, out: { iron: 1 }, time: 10, mine: 5 } },
   toolmaker:  { name: 'Toolmaker',   short: 'Tools', size: 2, hp: 400, sight: 3, cost: { wood: 100, stone: 50 }, buildTime: 30, armor: 2, prod: { in: { iron: 2, wood: 1 }, out: { tools: 1 }, time: 15 } },
   tower:      { name: 'Watch Tower', short: 'Tower', size: 1, hp: 500,  sight: 8, cost: { wood: 25, stone: 100 }, buildTime: 30, attack: 6, range: 7, cooldown: 2, armor: 3 },
 };
 
 // Order of the build menu for villagers
-export const BUILD_MENU = ['house', 'farm', 'storehouse', 'mill', 'bakery', 'sheepfarm', 'weaver', 'chapel', 'ironmine', 'toolmaker', 'barracks', 'tower', 'towncenter'];
+export const BUILD_MENU = ['house', 'farm', 'storehouse', 'lumberjack', 'mill', 'bakery', 'sheepfarm', 'weaver', 'chapel', 'ironmine', 'toolmaker', 'barracks', 'tower', 'towncenter'];
 
 export const HELP_RADIUS = 8;      // tiles: idle villagers this close to a new foundation come and help
 export const INTERACT = 0.6;       // tiles: how close a villager must be to gather/build/drop off
@@ -94,4 +97,7 @@ export const CART_SPEED = 2.2;     // tiles/s
 export const CART_RANGE = 16;      // max distance (tiles) to a Storehouse/Town Center for carts
 export const IN_CAP = 10;          // input store of a production building, per good
 export const ROUTE_RANGE = 12;     // max distance (tiles, centre to centre) of a supply route
-export const FETCH_MAX = 6;        // goods a cart fetches from the storehouse per trip
+export const FETCH_MAX = 6;
+export const HUT_BUFFER = 45;      // wood a lumberjack hut holds before its loggers wait
+// What a villager working at a building is called (and how it is dressed)
+export const JOBS = { farm: 'Farmer', lumberjack: 'Logger', ironmine: 'Miner', mill: 'Miller', bakery: 'Baker', toolmaker: 'Smith', sheepfarm: 'Shepherd', weaver: 'Weaver' };        // goods a cart fetches from the storehouse per trip

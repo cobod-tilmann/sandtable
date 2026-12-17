@@ -1,9 +1,9 @@
 // Game simulation: state, entities, commands and the per-frame update.
 // No DOM access here, so it can also run headless (node) for testing.
-import { IN_CAP, GOALS, MAP_W, MAP_H, UNITS, BUILDINGS, TILE_RES, R, CARRY, FARM_RATE, START_RES, POP_MAX, INTERACT, HELP_RADIUS, RES_TYPES } from './config.js';
+import { JOBS, HUT_BUFFER, IN_CAP, GOALS, MAP_W, MAP_H, UNITS, BUILDINGS, TILE_RES, R, CARRY, FARM_RATE, START_RES, POP_MAX, INTERACT, HELP_RADIUS, RES_TYPES } from './config.js';
 import { generateMap, passable, idx, inBounds, TC_POS, findNearestResource } from './map.js';
 import { findPath } from './path.js';
-import { updateEconomy, updateProduction, computeTerritory, inTerritory, initHouse, autoLink, deliveryTarget, receive } from './economy.js';
+import { updateEconomy, updateProduction, computeTerritory, inTerritory, initHouse, autoLink, deliveryTarget, receive, resourceInRadius } from './economy.js';
 
 const SAVE_VERSION = 2;
 
@@ -191,6 +191,8 @@ export function placeProblem(state, type, tx, ty, owner, opts = {}) {
   if (!canPlaceTiles(state, type, tx, ty, opts)) return 'blocked';
   const mine = BUILDINGS[type].prod && BUILDINGS[type].prod.mine;
   if (mine && !touchesRes(state, tx, ty, BUILDINGS[type].size, mine)) return 'nodeposit';
+  const gather = BUILDINGS[type].gather;
+  if (gather && !resourceInRadius(state, { tx, ty, size: BUILDINGS[type].size }, gather.code, gather.radius)) return 'notrees';
   if (!inTerritory(state, type, tx, ty, owner)) return 'territory';
   return null;
 }
@@ -220,7 +222,7 @@ function canPlaceTiles(state, type, tx, ty, { gap = 0, needExplored = false } = 
 export function cmdPlaceBuilding(state, owner, type, tx, ty, builderIds, { queue = false } = {}) {
   const def = BUILDINGS[type];
   const problem = placeProblem(state, type, tx, ty, owner, { needExplored: owner === 0 });
-  if (problem) return { ok: false, reason: problem === 'territory' ? 'Outside your territory' : problem === 'nodeposit' ? 'Must touch an iron deposit' : 'Cannot build there' };
+  if (problem) return { ok: false, reason: problem === 'territory' ? 'Outside your territory' : problem === 'nodeposit' ? 'Must touch an iron deposit' : problem === 'notrees' ? 'No trees within 6 tiles' : 'Cannot build there' };
   if (!canAfford(state, owner, def.cost)) return { ok: false, reason: 'Not enough ' + missing(state, owner, def.cost).join(' & ') };
   pay(state, owner, def.cost);
   const b = addBuilding(state, type, owner, tx, ty, false);
@@ -349,14 +351,26 @@ export function cmdSetCrop(state, fid, crop) {
   const f = get(state, fid);
   if (!f || f.type !== 'farm') return;
   f.crop = crop;
-  if (crop === 'wheat') autoLink(state, f); else f.deliverTo = null;
+  if (crop === 'wheat') autoLink(state, f); else f.routes = [];
 }
 
 // Production buildings: one worker each, same hand-over rules as fields.
-export function activeWorker(state, b) {
-  const o = b.worker && get(state, b.worker);
-  return o && !o.dead && o.task && o.task.k === 'work' && o.task.id === b.id ? o : null;
+// Villagers working at a building (task 'work'); most buildings take one, lumberjack huts two.
+export function activeWorkers(state, b) {
+  return state.ents.filter(u => u.kind === 'u' && !u.dead && u.task && u.task.k === 'work' && u.task.id === b.id);
 }
+export const activeWorker = (state, b) => activeWorkers(state, b)[0] || null;
+export const workerSlots = b => BUILDINGS[b.type].workers || 1;
+
+// A villager's job while assigned to a field or building (null = free). Assigned villagers are
+// "locked" in the UI: they ignore normal orders until released.
+export function jobOf(state, u) {
+  if (u.type !== 'villager' || !u.task) return null;
+  if (u.task.k === 'farm') return 'Farmer';
+  if (u.task.k === 'work') { const b = get(state, u.task.id); return b ? JOBS[b.type] || 'Worker' : null; }
+  return null;
+}
+
 export function cmdWork(state, ids, bid) {
   const b = get(state, bid);
   const vs = clearQueues(units(state, ids)).filter(u => u.type === 'villager');
@@ -364,13 +378,16 @@ export function cmdWork(state, ids, bid) {
   const [cx, cy] = centerOf(b);
   const sites = state.ents.filter(e => e.type === b.type && e.owner === b.owner && e.done && !e.dead && (e === b || Math.hypot(centerOf(e)[0] - cx, centerOf(e)[1] - cy) < 12))
     .sort((a, c) => (a === b ? -1 : c === b ? 1 : Math.hypot(centerOf(a)[0] - cx, centerOf(a)[1] - cy) - Math.hypot(centerOf(c)[0] - cx, centerOf(c)[1] - cy)));
-  vs.sort((a, c) => (activeWorker(state, b) === c) - (activeWorker(state, b) === a));
-  const taken = new Set(), waiting = [];
+  // villagers already working at a site keep their place
+  const used = new Map(sites.map(x => [x.id, activeWorkers(state, x).filter(w => !vs.includes(w)).length]));
+  const waiting = [];
+  vs.sort((a, c) => (a.task?.k === 'work' && sites.some(x => x.id === a.task.id) ? -1 : 0) - (c.task?.k === 'work' && sites.some(x => x.id === c.task.id) ? -1 : 0));
   for (const u of vs) {
-    const site = sites.find(x => !taken.has(x.id) && (!activeWorker(state, x) || activeWorker(state, x) === u));
+    const keep = u.task && u.task.k === 'work' ? sites.find(x => x.id === u.task.id && used.get(x.id) < workerSlots(x)) : null;
+    const site = keep || sites.find(x => used.get(x.id) < workerSlots(x));
     if (!site) { waiting.push(u); continue; }
-    taken.add(site.id);
-    site.worker = u.id;
+    used.set(site.id, used.get(site.id) + 1);
+    if (keep) continue;
     u.task = { k: 'work', id: site.id, ph: 'go' }; u.path = null;
   }
   if (waiting.length) cmdMove(state, waiting.map(v => v.id), cx, cy + b.size / 2 + 0.6);
@@ -778,8 +795,9 @@ function doGather(state, u, t, dt) {
 function doWork(state, u, t, dt) {
   const b = get(state, t.id);
   if (!b || b.dead || !b.done) { u.task = null; return; }
-  if (b.worker && b.worker !== u.id && activeWorker(state, b) && activeWorker(state, b) !== u) { u.task = null; return; }
-  b.worker = u.id;
+  const others = activeWorkers(state, b).filter(w => w !== u);
+  if (others.length >= workerSlots(b) && others.every(w => w.id < u.id)) { u.task = null; return; } // over-staffed: newest leaves
+  if (BUILDINGS[b.type].gather) return doGatherJob(state, u, t, b, dt);
   if (t.ph === 'go') {
     const r = approach(state, u, rectOf(b), INTERACT, dt);
     if (r === 'arrived') t.ph = 'work'; else if (r === 'fail') u.task = null;
@@ -788,6 +806,53 @@ function doWork(state, u, t, dt) {
   if (distToRect(u.x, u.y, rectOf(b)) > INTERACT + 0.3) { t.ph = 'go'; return; } // pushed away
   u.working = b.pt != null;
   u.face = b.tx + b.size / 2 >= u.x ? 1 : -1;
+}
+
+// Loggers: fell trees within the hut's radius, carry the wood to the hut.
+function doGatherJob(state, u, t, b, dt) {
+  const g = BUILDINGS[b.type].gather;
+  const map = state.map;
+  const [hx, hy] = centerOf(b);
+  if (u.carry.res !== g.res) u.carry = { res: g.res, n: 0 };
+  if (t.ph === 'go' || t.ph === 'work') t.ph = 'seek';
+  if (t.ph === 'seek') {
+    if (u.carry.n >= g.carry) { t.ph = 'return'; return; }
+    const tree = findNearestResource(map, u.x, u.y, g.res, g.radius * 2, (x, y) => Math.hypot(x + 0.5 - hx, y + 0.5 - hy) > g.radius);
+    if (!tree) { t.ph = u.carry.n ? 'return' : 'wait'; return; }
+    t.tx = tree.tx; t.ty = tree.ty; t.ph = 'walk'; u.path = null;
+    return;
+  }
+  if (t.ph === 'wait') {
+    // no trees left in reach: stand by the hut, look again now and then
+    approach(state, u, rectOf(b), INTERACT, dt);
+    t.waitT = (t.waitT || 0) + dt;
+    if (t.waitT > 3) { t.waitT = 0; t.ph = 'seek'; }
+    return;
+  }
+  if (t.ph === 'walk' || t.ph === 'chop') {
+    const i = idx(t.tx, t.ty);
+    if (map.res[i] !== g.code) { t.ph = 'seek'; return; }
+    if (t.ph === 'walk') {
+      const r = approach(state, u, { x: t.tx, y: t.ty, w: 1, h: 1 }, INTERACT, dt);
+      if (r === 'arrived') t.ph = 'chop'; else if (r === 'fail') t.ph = 'seek';
+      return;
+    }
+    u.working = true;
+    u.face = t.tx + 0.5 >= u.x ? 1 : -1;
+    u.acc += TILE_RES[g.code].rate * g.rateMul * dt;
+    while (u.acc >= 1 && map.amt[i] > 0 && u.carry.n < g.carry) { u.acc -= 1; map.amt[i]--; u.carry.n++; }
+    if (map.amt[i] <= 0) { map.res[i] = R.NONE; map.amt[i] = 0; state.dirtyTiles.push(i); t.ph = 'seek'; }
+    if (u.carry.n >= g.carry) { t.ph = 'return'; u.path = null; }
+    return;
+  }
+  if (t.ph === 'return') {
+    const r = approach(state, u, rectOf(b), INTERACT, dt);
+    if (r === 'fail') { t.ph = 'seek'; return; }
+    if (r !== 'arrived') return;
+    if ((b.out || 0) >= HUT_BUFFER) { t.ph = 'wait'; return; }   // hut full: wait for the cart
+    b.out = (b.out || 0) + u.carry.n; u.carry.n = 0; u.acc = 0;
+    t.ph = 'seek';
+  }
 }
 
 function doFarm(state, u, t, dt) {
@@ -803,7 +868,7 @@ function doFarm(state, u, t, dt) {
   f.farmer = u.id;
   if (t.ph === 'drop') {
     // wheat: to the linked mill while its input store has room, otherwise to a storehouse
-    if (!t.drop && u.carry.n > 0) { const target = deliveryTarget(state, f, u.carry.res, u.carry.n); if (target && target.type !== 'storehouse' && target.type !== 'towncenter') t.drop = target.id; }
+    if (!t.drop && u.carry.n > 0) { const target = deliveryTarget(state, f, u.carry.res, u.carry.n); if (target && BUILDINGS[target.type].prod) t.drop = target.id; }
     const r = goDrop(state, u, t, dt);
     if (r === 'done') { if (t.thenIdle) u.task = null; else { t.ph = 'go'; u.path = null; } }
     else if (r === 'none') u.task = null;

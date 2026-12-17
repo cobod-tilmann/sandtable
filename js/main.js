@@ -1,6 +1,6 @@
 // Entry point: game loop, camera, selection & command handling, save/load, menus.
-import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, BUILD_MENU, TILE_RES, PLAYER_COLORS, HOUSE_TIERS, GOALS, RES_ICON } from './config.js';
-import { houseInfo, inputsOf, outputOf, supplierCandidates, linkedSuppliers, toggleRoute } from './economy.js';
+import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, BUILD_MENU, TILE_RES, PLAYER_COLORS, HOUSE_TIERS, GOALS, RES_ICON, JOBS } from './config.js';
+import { houseInfo, inputsOf, outputOf, supplierCandidates, linkedSuppliers, toggleRoute, routesOf } from './economy.js';
 import { idx } from './map.js';
 import * as S from './sim.js';
 import { aiUpdate } from './ai.js';
@@ -8,10 +8,11 @@ import { createRenderer } from './render.js';
 import { attachInput } from './input.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.2.4';
+const VERSION = 'v0.2.5';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
-const ICON = { villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
+const ICON = { villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
+const JOB_ICON = { Farmer: '🧑‍🌾', Logger: '🪓', Miner: '⛏️', Miller: '🌀', Baker: '🧑‍🍳', Smith: '🔨', Shepherd: '🐑', Weaver: '🧵' };
 const NEED_ICON = { food: '🍖', bread: '🍞', cloth: '🧶', chapel: '⛪', wood: '🪵', tools: '🛠️', full: '' };
 const RES_NAME = { 1: 'Trees', 2: 'Gold mine', 3: 'Stone', 4: 'Berry bush', 5: 'Iron deposit' };
 
@@ -80,7 +81,7 @@ function onTap(sx, sy) {
     return;
   }
   const hit = hitTest(wx, wy);
-  const mine = ownUnits();
+  let mine = ownUnits();
   const now = performance.now();
 
   if (sel.mode === 'routes') {
@@ -105,6 +106,15 @@ function onTap(sx, sy) {
   }
 
   if (mine.length) {
+    // assigned villagers (farmers, loggers, millers, ...) are locked: orders only go to the free ones
+    const free = mine.filter(u => !S.jobOf(state, u));
+    if (!free.length && !(hit.unit && hit.unit.owner === 0)) {
+      if (hit.building && hit.building.owner === 0) { select([hit.building.id]); return; }
+      ui.toast(`🔒 ${mine.length > 1 ? 'These villagers are' : 'This villager is'} assigned – tap 🔓 Release first`);
+      return;
+    }
+    if (free.length < mine.length && !(hit.unit && hit.unit.owner === 0)) ui.toast(`🔒 ${mine.length - free.length} assigned villager${mine.length - free.length > 1 ? 's stay' : ' stays'} at work`);
+    mine = free.length ? free : mine;
     const ids = mine.map(u => u.id);
     const vills = mine.filter(u => u.type === 'villager');
     if (hit.unit) {
@@ -144,7 +154,7 @@ function selectUnitTap(u, now) {
     // double tap: all own units of that type on screen
     const { W, H } = R.size;
     const [x0, y0] = toWorld(0, 0), [x1, y1] = toWorld(W, H);
-    select(state.ents.filter(e => e.kind === 'u' && e.owner === 0 && e.type === u.type && e.x >= x0 && e.x <= x1 && e.y >= y0 && e.y <= y1).map(e => e.id));
+    select(state.ents.filter(e => e.kind === 'u' && e.owner === 0 && e.type === u.type && S.jobOf(state, e) === S.jobOf(state, u) && e.x >= x0 && e.x <= x1 && e.y >= y0 && e.y <= y1).map(e => e.id));
   } else select([u.id]);
   lastTap = { id: u.id, t: now };
   sel.inspect = null;
@@ -199,7 +209,7 @@ function buildPanel() {
     const def = BUILDINGS[sel.placing];
     return ui.setPanel({
       icon: ICON[sel.placing], title: 'Place ' + def.name + (sel.placed ? ` (${sel.placed} placed)` : ''),
-      sub: sel.ghost ? (sel.ghost.ok ? 'Tap ✓ to build here, or tap elsewhere' : sel.ghost.problem === 'territory' ? 'Outside your territory (dashed line) – tap inside it' : sel.ghost.problem === 'nodeposit' ? 'An Iron Mine must touch an iron deposit' : 'Can\'t build here – tap another spot') : (sel.placed ? 'Tap the map to place another, or Done' : 'Tap the map where it should go'),
+      sub: sel.ghost ? (sel.ghost.ok ? 'Tap ✓ to build here, or tap elsewhere' : sel.ghost.problem === 'territory' ? 'Outside your territory (dashed line) – tap inside it' : sel.ghost.problem === 'nodeposit' ? 'An Iron Mine must touch an iron deposit' : sel.ghost.problem === 'notrees' ? 'A Lumberjack Hut needs trees within 6 tiles' : 'Can\'t build here – tap another spot') : (sel.placed ? 'Tap the map to place another, or Done' : 'Tap the map where it should go'),
       buttons: [
         { icon: '✓', label: 'Build', cls: 'ok', disabled: !(sel.ghost && sel.ghost.ok), onClick: confirmPlace },
         { icon: sel.placed ? '✔︎' : '✕', label: sel.placed ? 'Done' : 'Cancel', onClick: () => { sel.placing = null; sel.ghost = null; } },
@@ -238,18 +248,30 @@ function buildPanel() {
     const types = Object.keys(counts);
     const title = es.length === 1 ? UNITS[first.type].name : types.map(t => `${counts[t]} ${UNITS[t].name}${counts[t] > 1 ? 's' : ''}`).join(', ');
     let sub = own ? taskText(first) : 'Enemy';
+    const assigned = own ? es.filter(u => S.jobOf(state, u)) : [];
+    const freeVills = es.filter(u => u.type === 'villager' && !S.jobOf(state, u));
+    let icon = ICON[first.type], title2 = title;
+    if (own && es.length === 1 && assigned.length) {
+      const job = S.jobOf(state, first), place = state.byId.get(first.task.id);
+      title2 = job; icon = JOB_ICON[job] || icon;
+      sub = `🔒 Assigned to ${place ? BUILDINGS[place.type].name : 'a building'}`;
+    } else if (own && assigned.length) sub = `🔒 ${assigned.length} assigned, ${es.length - assigned.length} free`;
     if (es.length === 1 && first.type === 'villager' && first.carry.n) sub += ` · carrying ${first.carry.n} ${first.carry.res}`;
     const buttons = [];
+    if (own && assigned.length) {
+      buttons.push({ icon: '🔓', label: assigned.length > 1 ? `Release ${assigned.length}` : 'Release', onClick: () => { S.cmdStop(state, assigned.map(u => u.id)); ui.toast(`🔓 Released – ${assigned.length > 1 ? 'they are' : 'the villager is'} free for new orders`); } });
+      if (es.length === 1) buttons.push({ icon: '📍', label: 'Workplace', onClick: () => { const p = state.byId.get(first.task.id); if (p) { select([p.id]); centerOn(...S.centerOf(p)); } } });
+    }
     if (own) {
-      if (counts.villager) for (const t of BUILD_MENU) {
+      if (freeVills.length) for (const t of BUILD_MENU) {
         const def = BUILDINGS[t];
         buttons.push({ icon: ICON[t], label: def.short || def.name, cost: costText(def.cost), disabled: !S.canAfford(state, 0, def.cost), onClick: () => startPlacing(t) });
       }
       if (types.some(t => UNITS[t].military)) buttons.push({ icon: '⚔️', label: 'Attack move', onClick: () => { sel.mode = 'amove'; } });
-      buttons.push({ icon: '✋', label: 'Stop', onClick: () => S.cmdStop(state, es.map(e => e.id)) });
+      if (es.length > assigned.length) buttons.push({ icon: '✋', label: 'Stop', onClick: () => S.cmdStop(state, es.filter(u => !S.jobOf(state, u)).map(e => e.id)) });
     }
     const hp = es.length === 1 ? [first.hp, S.maxHp(first)] : null;
-    return ui.setPanel({ icon: ICON[first.type], title, sub, hp, buttons, close: deselect },
+    return ui.setPanel({ icon, title: title2, sub, hp, buttons, close: deselect },
       `u|${es.map(e => e.id).join(',')}|${sub}|${hp ? Math.ceil(hp[0]) : ''}|${affordSig}`);
   }
 
@@ -259,7 +281,7 @@ function buildPanel() {
   let sub = own ? '' : 'Enemy';
   let note = '', title = def.name;
   if (own && !b.done) sub = `Under construction ${Math.floor(b.progress * 100)}%`;
-  else if (own && b.type === 'farm') sub = (b.crop === 'wheat' ? (b.deliverTo && state.byId.get(b.deliverTo) ? '🔗 Wheat → Mill · ' : 'Wheat → storehouse · ') : '') + (b.food > 0 ? `${Math.floor(b.food)} left`
+  else if (own && b.type === 'farm') sub = (b.crop === 'wheat' ? (routesOf(b).some(id => state.byId.get(id)) ? `🔗 Wheat → ${routesOf(b).filter(id => state.byId.get(id)).length > 1 ? 'mills' : 'Mill'} · ` : 'Wheat → storehouse · ') : '') + (b.food > 0 ? `${Math.floor(b.food)} left`
     : b.sow != null ? `Sowing ${Math.floor(b.sow * 100)}%`
     : `Fallow – tap it with a villager to resow (${costText(def.resowCost)})`);
   else if (own && b.hp < def.hp) sub = '🔨 Damaged – select villagers and tap it to repair';
@@ -278,6 +300,8 @@ function buildPanel() {
   else if (own && def.pop) sub = `+${def.pop} population`;
   else if (own && def.dropoff) sub = 'Villagers drop off resources here';
   if (own && b.done && b.type === 'farm') {
+    const farmer = S.activeFarmer(state, b);
+    if (farmer) buttons.push({ icon: '🔓', label: 'Release', onClick: () => { S.cmdStop(state, [farmer.id]); ui.toast('🔓 Farmer released'); } });
     const wheat = b.crop === 'wheat';
     buttons.push({ icon: wheat ? '🌾' : '🍖', label: wheat ? 'Crop: wheat' : 'Crop: food', onClick: () => { S.cmdSetCrop(state, b.id, wheat ? 'food' : 'wheat'); ui.toast(wheat ? '🍖 This field now grows food' : '🌾 This field now grows wheat for the mill'); } });
     const on = b.resow !== false;
@@ -286,13 +310,17 @@ function buildPanel() {
   }
   if (own && b.done && def.prod) {
     const recipe = `${Object.entries(def.prod.in).map(([k, v]) => v + RES_ICON[k]).join(' + ')} → ${Object.entries(def.prod.out).map(([k, v]) => v + RES_ICON[k]).join('')} every ${def.prod.time}s`;
-    const status = { depleted: '⛏️ Deposit used up – build a new mine elsewhere', working: `Working ${Math.floor((b.pt || 0) * 100)}%`, noworker: '👷 No worker – tap it with a villager', noinput: `Waiting for ${(b.missing || []).map(k => RES_ICON[k] + ' ' + k).join(', ')}`, full: 'Storage full – cart on its way', nostore: '📦 No Storehouse/Town Center within 16 tiles' }[b.status] || '';
-    sub = status;
+    const status = { notrees: '🌲 No trees left within 6 tiles', depleted: '⛏️ Deposit used up – build a new mine elsewhere', working: `Working ${Math.floor((b.pt || 0) * 100)}%`, noworker: '👷 No worker – tap it with a villager', noinput: `Waiting for ${(b.missing || []).map(k => RES_ICON[k] + ' ' + k).join(', ')}`, full: 'Storage full – cart on its way', nostore: '📦 No Storehouse/Town Center within 16 tiles' }[b.status] || '';
+    sub = def.gather && b.status === 'working' ? 'Loggers at work' : status;
     const stock = inputsOf(b.type).map(g => `${RES_ICON[g]} ${Math.floor((b.inStock && b.inStock[g]) || 0)}/10`).join('  ');
-    const out = outputOf(b), target = b.deliverTo && state.byId.get(b.deliverTo);
-    note = recipe + (stock ? ` · in store: ${stock}` : '') + (out ? ` · delivers to: ${target ? target.type === 'towncenter' ? 'Town Center' : BUILDINGS[target.type].name : 'storehouse'}` : '');
+    const out = outputOf(b), targets = routesOf(b).map(id => state.byId.get(id)).filter(Boolean).map(t => BUILDINGS[t.type].name);
+    note = recipe + (stock ? ` · in store: ${stock}` : '') + (out ? ` · delivers to: ${targets.length ? targets.join(', ') + ' (storehouse when full)' : 'storehouse'}` : '');
     if (inputsOf(b.type).length) buttons.push({ icon: '🔗', label: 'Routes', onClick: () => { sel.mode = 'routes'; sel.routeFor = b.id; } });
-    if (!S.activeWorker(state, b)) buttons.push({ icon: '👷', label: 'Get worker', onClick: () => {
+    const workers = S.activeWorkers(state, b), slots = S.workerSlots(b);
+    sub = `👷 ${workers.length}/${slots} · ` + sub;
+    if (def.gather) note = `${JOBS[b.type]}s fell trees within ${def.gather.radius} tiles, 1.5× faster than villagers` + (out ? ` · wood stored ${Math.floor(b.out || 0)} · delivers to: ${targets.length ? targets.join(', ') + ' (storehouse when full)' : 'storehouse'}` : '');
+    if (workers.length) buttons.push({ icon: '🔓', label: 'Release', onClick: () => { S.cmdStop(state, workers.map(w => w.id)); ui.toast(`🔓 ${workers.length} worker${workers.length > 1 ? 's' : ''} released`); } });
+    if (workers.length < slots) buttons.push({ icon: '👷', label: 'Get worker', onClick: () => {
       const [cx, cy] = S.centerOf(b);
       const cand = state.ents.filter(e => e.type === 'villager' && e.owner === 0 && (!e.task || e.task.k === 'gather'))
         .sort((a, c) => (!!a.task - !!c.task) || Math.hypot(a.x - cx, a.y - cy) - Math.hypot(c.x - cx, c.y - cy));
@@ -319,7 +347,7 @@ function buildPanel() {
     if (b.queue[0] && b.queue[0].blocked) sub = '⚠️ Population limit – build houses';
   }
   return ui.setPanel({ icon: ICON[b.type], title, sub, hp: [b.hp, def.hp], buttons, queue, note, close: deselect },
-    `b|${b.id}|${b.resow}|${b.crop}|${b.deliverTo}|${!!S.activeWorker(state, b)}|${sub}|${note}|${Math.ceil(b.hp)}|${b.queue.map(q => q.type + Math.floor(q.t / UNITS[q.type].time * 20)).join(',')}|${affordSig}`);
+    `b|${b.id}|${b.resow}|${b.crop}|${routesOf(b).join(',')}|${S.activeWorkers(state, b).length}|${S.activeFarmer(state, b) ? 1 : 0}|${sub}|${note}|${Math.ceil(b.hp)}|${b.queue.map(q => q.type + Math.floor(q.t / UNITS[q.type].time * 20)).join(',')}|${affordSig}`);
 }
 
 function taskText(u) {
@@ -471,6 +499,9 @@ const HELP = `
 <li><b>Residents</b> move into houses while their needs are met and pay taxes in gold. Full huts upgrade to Citizen houses once you have bread, and later to Townhouses (bread, cloth and a chapel nearby). No food → residents leave.</li>
 <li><b>Production</b>: fields can grow 🍖 food or 🌾 wheat (button in the field's panel). Mill: wheat → flour, Bakery: flour → bread, Toolmaker: iron + wood → tools. Each needs one worker (tap it with a villager) and a Storehouse or Town Center within 16 tiles; carts bring the goods there.</li>
 <li><b>Supply routes</b>: a wheat field delivers to its mill, a mill to its bakery, sheep farms to their weaver, an Iron Mine to its toolmaker – linked automatically when built (within 12 tiles). Change them with 🔗 Routes in the receiving building's panel. When a building's input store (10) is full, goods go to the storehouse instead, and its cart fetches missing inputs from there.</li>
+<li><b>Lumberjack Hut</b>: two villagers become loggers (1.5× faster, carry 15) and fell trees within 6 tiles; its cart takes the wood to the storehouse or a linked Toolmaker.</li>
+<li><b>Assigned villagers are locked</b> (🔒): farmers and workers ignore orders until you tap 🔓 Release in their panel or the building's. They wear their job's clothes.</li>
+<li>A supplier with several linked receivers takes turns delivering to them; if one is full on arrival, the load goes to the storehouse.</li>
 <li>Iron is dug by an <b>Iron Mine</b> built touching an iron deposit. Men-at-Arms and Crossbowmen need 🛠️ tools.</li>
 <li><b>Townhouses</b>: Citizen houses upgrade when you have 🧶 cloth (Sheep Farm → Weaver), a ⛪ Chapel within 10 tiles, plus 40 wood and 2 tools. Patricians pay the most taxes.</li>
 <li>💤 jumps to idle villagers, ⚔️ selects your army, 🏰 your Town Center.</li>

@@ -1,6 +1,6 @@
 // Service worker: caches the whole game so it runs offline.
 // Bump CACHE when you deploy a new version.
-const CACHE = 'sandtable-v0.2.4';
+const CACHE = 'sandtable-v0.2.5';
 const FILES = [
   './', 'index.html', 'manifest.webmanifest', 'css/style.css',
   'js/main.js', 'js/config.js', 'js/economy.js', 'js/map.js', 'js/path.js', 'js/sim.js', 'js/ai.js', 'js/render.js', 'js/input.js', 'js/ui.js',
