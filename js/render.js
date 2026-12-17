@@ -2,7 +2,7 @@
 import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, R, PLAYER_COLORS, HOUSE_TIERS, RES_ICON } from './config.js';
 import { idx } from './map.js';
 import { isVisibleTo0, maxHp, centerOf, jobOf } from './sim.js';
-import { houseInfo, supplierCandidates, linkedSuppliers, routesOf, outputOf } from './economy.js';
+import { houseInfo, supplierCandidates, linkedSuppliers, routesOf, outputOf, inputsOf, nearestStore } from './economy.js';
 
 const hash = (x, y, k = 0) => { let h = (x * 374761393 + y * 668265263 + k * 2147483647) | 0; h = (h ^ (h >>> 13)) * 1274126177; return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
 
@@ -260,9 +260,13 @@ function houseBubble(state, b) {
   if (b.upT > 0) return '⬆️';
   return null;
 }
+// Supply chain arrows for the selected building:
+//   yellow = supply route between buildings, white = delivery to a storehouse,
+//   blue = inputs its cart fetches from a storehouse. A selected storehouse shows all deliveries to it.
+const FLOW = { route: '255,220,120', store: '240,240,240', fetch: '140,190,255' };
 function drawRoutes(c, state, ui, now) {
   const editing = ui.mode === 'routes' && state.byId.get(ui.routeFor);
-  const pairs = [];
+  const arrows = []; // [from, to, kind]
   if (editing) {
     const linked = new Set(linkedSuppliers(state, editing).map(e => e.id));
     for (const s of supplierCandidates(state, editing)) {
@@ -271,7 +275,7 @@ function drawRoutes(c, state, ui, now) {
       c.lineWidth = 2; c.setLineDash(linked.has(s.id) ? [] : [5, 4]);
       c.strokeRect(s.tx * TILE + 1, s.ty * TILE + 1, s.size * TILE - 2, s.size * TILE - 2);
       c.setLineDash([]);
-      if (linked.has(s.id)) pairs.push([s, editing]);
+      if (linked.has(s.id)) arrows.push([s, editing, 'route']);
     }
     c.strokeStyle = 'rgba(255,220,120,0.5)'; c.lineWidth = 1.5; c.setLineDash([3, 5]);
     c.beginPath(); c.arc((editing.tx + editing.size / 2) * TILE, (editing.ty + editing.size / 2) * TILE, 12 * TILE, 0, Math.PI * 2); c.stroke(); c.setLineDash([]);
@@ -282,22 +286,47 @@ function drawRoutes(c, state, ui, now) {
       const t = b && b.kind === 'u' && b.task && (b.task.k === 'patrol' ? b.task : b.task.resume && b.task.resume.k === 'patrol' ? b.task.resume : null);
       if (t) patrolLine(c, state, t.a, t.b, now);
       if (b && b.type === 'tower') for (const cor of Object.values(state.corridors || {})) if (cor.a === b.id || cor.b === b.id) patrolLine(c, state, cor.a, cor.b, now);
-      if (!b || b.kind !== 'b') continue;
-      for (const s of linkedSuppliers(state, b)) pairs.push([s, b]);
-      for (const id of routesOf(b)) { const to = state.byId.get(id); if (to && !to.dead) pairs.push([b, to]); }
+      if (!b || b.kind !== 'b' || !b.done) continue;
+      if (b.type === 'storehouse' || b.type === 'towncenter') {
+        // everything delivered here (buildings without a route whose nearest store this is)
+        for (const e of state.ents) {
+          if (e.kind !== 'b' || e.owner !== b.owner || !e.done || e.dead || !outputOf(e)) continue;
+          if (routesOf(e).some(rid => state.byId.get(rid)) || nearestStore(state, e) !== b) continue;
+          arrows.push([e, b, 'store']);
+        }
+        continue;
+      }
+      // incoming: linked suppliers; inputs nobody supplies come from the storehouse
+      const sup = linkedSuppliers(state, b);
+      for (const s of sup) arrows.push([s, b, 'route']);
+      const store = nearestStore(state, b);
+      const supplied = new Set(sup.map(outputOf));
+      if (store && inputsOf(b.type).some(g => !supplied.has(g))) arrows.push([store, b, 'fetch']);
+      // outgoing: linked receivers, otherwise the storehouse
+      const out = outputOf(b);
+      const recv = routesOf(b).map(rid => state.byId.get(rid)).filter(r => r && !r.dead);
+      for (const r of recv) arrows.push([b, r, 'route']);
+      if (out && !recv.length && store) arrows.push([b, store, 'store']);
     }
   }
-  for (const [a, b] of pairs) {
-    const ax = (a.tx + a.size / 2) * TILE, ay = (a.ty + a.size / 2) * TILE, bx = (b.tx + b.size / 2) * TILE, by = (b.ty + b.size / 2) * TILE;
-    const ang = Math.atan2(by - ay, bx - ax), len = Math.hypot(bx - ax, by - ay);
-    c.strokeStyle = 'rgba(255,220,120,0.9)'; c.lineWidth = 3; c.setLineDash([10, 6]); c.lineDashOffset = -now / 40;
-    c.beginPath(); c.moveTo(ax, ay); c.lineTo(bx - Math.cos(ang) * 18, by - Math.sin(ang) * 18); c.stroke();
-    c.setLineDash([]); c.lineDashOffset = 0;
-    c.fillStyle = 'rgba(255,220,120,0.95)';
-    const hx = bx - Math.cos(ang) * 16, hy = by - Math.sin(ang) * 16;
-    c.beginPath(); c.moveTo(hx + Math.cos(ang) * 8, hy + Math.sin(ang) * 8); c.lineTo(hx + Math.cos(ang + 2.5) * 8, hy + Math.sin(ang + 2.5) * 8); c.lineTo(hx + Math.cos(ang - 2.5) * 8, hy + Math.sin(ang - 2.5) * 8); c.fill();
-    if (len < 1) continue;
-  }
+  for (const [a, b, kind] of arrows) flowArrow(c, a, b, FLOW[kind], now);
+}
+
+// curved, animated arrow from building a to building b (curved so parallel routes don't overlap)
+function flowArrow(c, a, b, rgb, now) {
+  const ax = (a.tx + a.size / 2) * TILE, ay = (a.ty + a.size / 2) * TILE, bx = (b.tx + b.size / 2) * TILE, by = (b.ty + b.size / 2) * TILE;
+  const dx = bx - ax, dy = by - ay, len = Math.hypot(dx, dy);
+  if (len < 1) return;
+  const bend = Math.min(0.35 * len, 60) * ((a.id + b.id) % 2 ? 1 : -1) * 0.5;
+  const mx = (ax + bx) / 2 - dy / len * bend, my = (ay + by) / 2 + dx / len * bend;   // control point
+  const end = Math.min(18, b.size * TILE * 0.45);
+  const ang = Math.atan2(by - my, bx - mx);
+  const ex = bx - Math.cos(ang) * end, ey = by - Math.sin(ang) * end;
+  c.strokeStyle = `rgba(${rgb},0.9)`; c.lineWidth = 3; c.setLineDash([10, 6]); c.lineDashOffset = -now / 40;
+  c.beginPath(); c.moveTo(ax, ay); c.quadraticCurveTo(mx, my, ex, ey); c.stroke();
+  c.setLineDash([]); c.lineDashOffset = 0;
+  c.fillStyle = `rgba(${rgb},0.95)`;
+  c.beginPath(); c.moveTo(ex + Math.cos(ang) * 8, ey + Math.sin(ang) * 8); c.lineTo(ex + Math.cos(ang + 2.5) * 8, ey + Math.sin(ang + 2.5) * 8); c.lineTo(ex + Math.cos(ang - 2.5) * 8, ey + Math.sin(ang - 2.5) * 8); c.fill();
 }
 // While placing a Watch Tower: patrol range (20 tiles) and lines to the other towers –
 // green = a patrol between them is possible, red = too far.

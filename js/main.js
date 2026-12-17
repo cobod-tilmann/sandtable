@@ -8,7 +8,7 @@ import { createRenderer, towersInReach } from './render.js';
 import { attachInput } from './input.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.2.15';
+const VERSION = 'v0.2.16';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { watchman: '💂', villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', marker: '🚩', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
@@ -576,6 +576,7 @@ const HELP = `
 <li><b>Territory</b>: most buildings must go inside your dashed border. Every finished building claims some land around it (Town Center 10, Storehouse 7, Chapel 5, Boundary Post 5, Tower 4, others 3, fields 2). Houses claim more as they upgrade (3/4/5) and the Town Center's land grows with your residents (+1 per 13, up to +8). A 🚩 Boundary Post (20 wood) placed next to your border is the cheap way to push it out. Town Centers, Storehouses and Watch Towers can be built anywhere you have explored for bigger jumps.</li>
 <li><b>Residents</b> move into houses while their needs are met and pay taxes in gold. Full huts upgrade to Citizen houses once you have bread, and later to Townhouses (bread, cloth and a chapel nearby). No food → residents leave.</li>
 <li><b>Production</b>: fields can grow 🍖 food or 🌾 wheat (button in the field's panel). Mill: wheat → flour, Bakery: flour → bread, Toolmaker: iron + wood → tools. Each needs one worker (tap it with a villager) and a Storehouse or Town Center within 16 tiles; carts bring the goods there.</li>
+<li><b>Arrows</b> when you select a building: yellow = supply route, white = delivery to the storehouse, blue = inputs fetched from the storehouse. Select a Storehouse to see what is delivered to it.</li>
 <li><b>Supply routes</b>: a wheat field delivers to its mill, a mill to its bakery, sheep farms to their weaver, an Iron Mine to its toolmaker – linked automatically when built (within 12 tiles). Change them with 🔗 Routes in the receiving building's panel. When a building's input store (10) is full, goods go to the storehouse instead, and its cart fetches missing inputs from there.</li>
 <li><b>Lumberjack Hut</b>: two villagers become loggers (1.5× faster, carry 15) and fell trees within 6 tiles; its cart takes the wood to the storehouse or a linked Toolmaker.</li>
 <li><b>Assigned villagers are locked</b> (🔒): farmers and workers ignore orders until you tap 🔓 Release in their panel or the building's. They wear their job's clothes.</li>
