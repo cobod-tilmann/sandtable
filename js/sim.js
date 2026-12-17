@@ -3,6 +3,7 @@
 import { ROAD, DEMOLISH, PATROL, JOBS, HUT_BUFFER, IN_CAP, GOALS, MAP_W, MAP_H, UNITS, BUILDINGS, TILE_RES, R, CARRY, FARM_RATE, START_RES, POP_MAX, INTERACT, HELP_RADIUS, RES_TYPES } from './config.js';
 import { generateMap, passable, idx, inBounds, TC_POS, findNearestResource } from './map.js';
 import { findPath } from './path.js';
+import { record } from './stats.js';
 import { speedAt, tread, updateWear, clearRoadUnder, ensureRoadLayers, layRoad, cancelRoadJob } from './roads.js';
 import { updateEconomy, updateProduction, computeTerritory, inTerritory, initHouse, autoLink, deliveryTarget, receive, resourceInRadius, digCode, DIG_GOOD, outputOf, CORNER } from './economy.js';
 
@@ -185,9 +186,9 @@ export function canAfford(state, owner, cost) {
   const r = state.players[owner].res;
   return Object.entries(cost).every(([k, v]) => r[k] >= v);
 }
-function pay(state, owner, cost, sign = 1) {
+function pay(state, owner, cost, sign = 1, what = 'Construction') {
   const r = state.players[owner].res;
-  for (const [k, v] of Object.entries(cost)) r[k] -= v * sign;
+  for (const [k, v] of Object.entries(cost)) { r[k] -= v * sign; record(state, owner, 'used', k, v * sign, what); }
 }
 export function missing(state, owner, cost) {
   const r = state.players[owner].res;
@@ -263,7 +264,7 @@ export function cmdTrain(state, bid, utype) {
   const def = UNITS[utype];
   if (b.queue.length >= 5) return { ok: false, reason: 'Queue full' };
   if (!canAfford(state, b.owner, def.cost)) return { ok: false, reason: 'Not enough ' + missing(state, b.owner, def.cost).join(' & ') };
-  pay(state, b.owner, def.cost);
+  pay(state, b.owner, def.cost, 1, 'Training');
   b.queue.push({ type: utype, t: 0 });
   return { ok: true };
 }
@@ -386,7 +387,7 @@ function doRoad(state, u, t, dt) {
 export function cmdCancelTrain(state, bid, i) {
   const b = get(state, bid);
   if (!b || !b.queue[i]) return;
-  pay(state, b.owner, UNITS[b.queue[i].type].cost, -1);
+  pay(state, b.owner, UNITS[b.queue[i].type].cost, -1, 'Training');
   b.queue.splice(i, 1);
 }
 
@@ -901,6 +902,7 @@ function nearestDropoff(state, u, res) {
 
 function deposit(state, u, b) {
   if (u.carry.n > 0 && u.carry.res) {
+    record(state, u.owner, 'made', u.carry.res, u.carry.n, u.task && u.task.k === 'farm' ? 'Farms' : 'Villagers');
     if (b) receive(state, b, u.carry.res, u.carry.n);
     else state.players[u.owner].res[u.carry.res] += u.carry.n;
   }
@@ -1087,6 +1089,7 @@ function doFishJob(state, u, t, b, dt) {
       if (r === 'fail') { u.task = null; return; }
       if (r !== 'arrived') return;
       if ((b.out || 0) >= HUT_BUFFER) { t.ph = 'wait'; return; }
+      record(state, u.owner, 'made', 'fish', u.carry.n, 'Fishery');
       b.out = (b.out || 0) + u.carry.n; u.carry.n = 0; u.acc = 0;
       t.ph = 'shore';
       return;
@@ -1146,6 +1149,7 @@ function doGatherJob(state, u, t, b, dt) {
     if (r === 'fail') { t.ph = 'seek'; return; }
     if (r !== 'arrived') return;
     if ((b.out || 0) >= HUT_BUFFER) { t.ph = 'wait'; return; }   // hut full: wait for the cart
+    record(state, u.owner, 'made', u.carry.res, u.carry.n, BUILDINGS[b.type].name);
     if (u.carry.res && u.carry.res !== outputOf(b)) state.players[u.owner].res[u.carry.res] = (state.players[u.owner].res[u.carry.res] || 0) + u.carry.n; // dug before the mine switched: keeps its kind
     else b.out = (b.out || 0) + u.carry.n;
     u.carry.n = 0; u.acc = 0;
@@ -1193,7 +1197,7 @@ function doFarm(state, u, t, dt) {
         if (u.carry.n > 0) { t.ph = 'drop'; t.thenIdle = true; u.path = null; } else u.task = null;
         return;
       }
-      pay(state, f.owner, def.resowCost);
+      pay(state, f.owner, def.resowCost, 1, 'Farms (resowing)');
       f.sow = 0; f.fallow = false;
     }
     u.working = true;
@@ -1243,7 +1247,7 @@ function doRepair(state, u, t, dt) {
     state.events.push({ type: 'repairStopped', owner: b.owner, missing: missing(state, b.owner, cost) });
     return;
   }
-  pay(state, b.owner, cost);
+  pay(state, b.owner, cost, 1, 'Repairs');
   u.working = true;
   b.hp += hp;
   if (b.hp >= def.hp) { b.hp = def.hp; b.repairRoll = null; b.lastThreat = null; u.task = null; state.events.push({ type: 'repaired', owner: b.owner, building: b.type }); }

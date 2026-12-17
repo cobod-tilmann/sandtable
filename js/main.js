@@ -1,5 +1,5 @@
 // Entry point: game loop, camera, selection & command handling, save/load, menus.
-import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, BUILD_MENU, TILE_RES, PLAYER_COLORS, HOUSE_TIERS, GOALS, RES_ICON, JOBS, BUILD_GROUPS } from './config.js';
+import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, BUILD_MENU, TILE_RES, PLAYER_COLORS, HOUSE_TIERS, GOALS, RES_ICON, JOBS, BUILD_GROUPS, CONSUME } from './config.js';
 import { houseInfo, inputsOf, outputOf, supplierCandidates, linkedSuppliers, toggleRoute, routesOf, corridorsOf, depositsInRadius, setDig, DIG_GOOD } from './economy.js';
 import { idx } from './map.js';
 import * as S from './sim.js';
@@ -8,8 +8,9 @@ import { createRenderer, towersInReach } from './render.js';
 import { attachInput } from './input.js';
 import { planRoad, buildRoad, removeRoad, roadCost, roadProblem, pendingRoad, cancelRoadJob } from './roads.js';
 import { initUI, costText } from './ui.js';
+import { rates } from './stats.js';
 
-const VERSION = 'v0.2.24';
+const VERSION = 'v0.2.25';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { watchman: '💂', villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', marker: '🚩', fishery: '🎣', butcher: '🔪', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
@@ -657,6 +658,7 @@ const HELP = `
 <li><b>Watchmen</b> (Barracks): select them, tap 🔁 Patrol and two Watch Towers up to 20 tiles apart. While they patrol, the land along the route (4 tiles each side) is yours; it lapses 30 s after the last watchman leaves. Buildings keep their own land.</li>
 <li>A <b>Mine</b> (two miners) digs iron, gold or stone within 5 tiles (switch in its panel if several are in reach) – 1.6× faster than villagers. Iron only comes from mines; gold and stone can also be mined by hand. Men-at-Arms and Crossbowmen need 🛠️ tools.</li>
 <li><b>Demolish</b> 🔨 (in a building's panel, tap twice): a finished building stops working and a free villager takes it down (half its build time; send more villagers to go faster). You get half its cost back plus the goods stored in it. An unfinished foundation is cancelled at once with a full refund.</li>
+<li><b>Economy overview</b>: tap the resource bar at the top. It shows, per minute over the last 2 minutes, how much of each good is made and used, by whom, and what your residents want – so you can see where a chain is short.</li>
 <li><b>Roads</b> 🛤️ (Town Center or the build menu): tap a start and an end tile, then ✓. A free villager paves the tiles (about a second each). Units and carts are 30% slower on open ground and full speed on roads, and they prefer roads. 2 stone per tile. Well-walked ground wears into a dirt path that shows where your people go.</li>
 <li><b>Fish or meat</b> 🐟🥩: Citizens and Patricians need it. A Fishery at a lake sends its fisher out by boat (fished spots recover slowly); every 3rd batch a Sheep Farm also sends an old sheep to a Butcher, which makes meat.</li>
 <li><b>Townhouses</b>: Citizen houses upgrade when you have 👕 cloth (Sheep Farm → Weaver), a ⛪ Chapel within 10 tiles, plus 40 wood and 2 tools. Patricians pay the most taxes.</li>
@@ -664,6 +666,48 @@ const HELP = `
 <li>Each field holds one farmer; extra villagers sent to a field take the nearest free one.</li>
 <li>Enemy ☮️ Friendly: nobody attacks automatically until you hurt the enemy, and its army stays at most 25% bigger than yours (minimum 3). ⚔️ Aggressive: the enemy attacks after a few minutes. Switch any time in the menu. Destroy its Town Center and villagers to win.</li>
 </ul>`;
+
+// ---- economy overview: tap the resource bar ----
+const GOOD_NAME = { food: 'Food', wood: 'Wood', gold: 'Gold', stone: 'Stone', wheat: 'Wheat', flour: 'Flour', bread: 'Bread', fish: 'Fish', sheep: 'Sheep', meat: 'Meat', wool: 'Wool', cloth: 'Cloth', iron: 'Iron', tools: 'Tools' };
+const fmt = v => (Math.abs(v) >= 10 ? Math.round(v) : Math.round(v * 10) / 10).toString();
+function openEconomy() {
+  if (!state || ui.overlayOpen()) return;
+  running = false;
+  const pl = state.players[0], { goods, span } = rates(state, 0);
+  const g = k => goods[k] || { made: 0, used: 0, net: 0, madeBy: {}, usedBy: {} };
+  // what residents ask for (per minute), by need – shows shortages even when the stock is empty
+  const want = {};
+  for (const h of state.ents) {
+    if (h.type !== 'house' || h.owner !== 0 || !h.done || h.dead) continue;
+    for (const n of HOUSE_TIERS[h.tier || 0].needs) if (CONSUME[n]) want[n] = (want[n] || 0) + (h.residents || 0) * CONSUME[n];
+  }
+  const NEED = { food: ['🍖', 'Food', ['food']], bread: ['🍞', 'Bread', ['bread']], protein: ['🐟', 'Fish or meat', ['fish', 'meat']], cloth: ['👕', 'Cloth', ['cloth']] };
+  let needs = '';
+  for (const [n, [ic, name, gs]] of Object.entries(NEED)) {
+    const w = want[n] || 0, made = gs.reduce((a, k) => a + g(k).made, 0), stock = gs.reduce((a, k) => a + (pl.res[k] || 0), 0);
+    if (!w && !made) continue;
+    const ok = made >= w * 0.98; void stock;
+    needs += `<div class="eco-row"><span class="eco-ic">${ic}</span><span class="eco-name">${name}</span><span class="eco-num">want ${fmt(w)} · make ${fmt(made)}</span><span class="eco-flag ${ok ? 'good' : 'bad'}">${ok ? '✓' : `⚠️ −${fmt(w - made)}`}</span></div>`;
+  }
+  let rows = '';
+  for (const k of Object.keys(GOOD_NAME)) {
+    const o = g(k), stock = Math.floor(pl.res[k] || 0);
+    if (!stock && !o.made && !o.used) continue;
+    const by = m => Object.entries(m).filter(([, v]) => v > 0.05).sort((a, b) => b[1] - a[1]).map(([s, v]) => `${s} ${fmt(v)}`).join(', ');
+    const lasts = o.net < -0.05 && stock > 0 ? ` · lasts ~${Math.max(1, Math.round(stock / -o.net))} min` : '';
+    rows += `<div class="eco-good">
+      <div class="eco-row"><span class="eco-ic">${RES_ICON[k]}</span><span class="eco-name">${GOOD_NAME[k]} <small>${stock}</small></span>
+        <span class="eco-num">+${fmt(o.made)} −${fmt(o.used)}</span><span class="eco-flag ${o.net > 0.05 ? 'good' : o.net < -0.05 ? 'bad' : ''}">${Math.abs(o.net) < 0.05 ? '±0' : (o.net > 0 ? '+' : '−') + fmt(Math.abs(o.net))}</span></div>
+      <div class="eco-src">${by(o.madeBy) ? 'from ' + by(o.madeBy) : 'nobody makes it'}${by(o.usedBy) ? ' · to ' + by(o.usedBy) : ''}${lasts}</div></div>`;
+  }
+  const o = ui.showOverlay(`<h2>Economy</h2><div class="ver">per minute, last ${Math.round(span / 60 * 10) / 10 >= 2 ? '2 minutes' : Math.round(span) + ' seconds'} · game paused</div>
+    ${needs ? `<div class="eco-head">Residents need</div>${needs}` : ''}
+    <div class="eco-head">Goods <small>(made − used = net)</small></div>${rows || '<div class="eco-src">Nothing yet.</div>'}
+    <button data-a="close" class="primary">Back to the game</button>`);
+  o.classList.add('eco');
+  o.querySelector('[data-a=close]').addEventListener('click', () => { o.classList.remove('eco'); ui.hideOverlay(); running = true; last = performance.now(); });
+}
+for (const id of ['r-food', 'r-wood', 'r-gold', 'r-stone', 'goods']) document.getElementById(id).addEventListener('click', openEconomy);
 
 function openMenu() {
   running = false;

@@ -5,6 +5,7 @@
 import { MAP_W, MAP_H, ROAD } from './config.js';
 import { passable } from './map.js';
 import { computeTerritory } from './economy.js';
+import { record } from './stats.js';
 
 const N = MAP_W * MAP_H;
 const WEAR_STEP = 10;     // wear added per unit or cart entering a tile (255 = fully worn)
@@ -135,7 +136,7 @@ export function buildRoad(state, owner, tiles) {
     const i = y * MAP_W + x;
     if (m.road[i] || pendingRoad(state, i) || roadProblem(state, owner, x, y)) continue;
     if (Object.entries(ROAD.cost).some(([k, v]) => (pl.res[k] || 0) < v)) break;
-    for (const [k, v] of Object.entries(ROAD.cost)) pl.res[k] -= v;
+    for (const [k, v] of Object.entries(ROAD.cost)) { pl.res[k] -= v; record(state, owner, 'used', k, v, 'Roads'); }
     jobs.push({ i, owner, t: 0 }); n++;
   }
   return n;

@@ -3,6 +3,7 @@
 import { NEED_GOODS, PATROL, HOUSE_TERRITORY, TC_GROWTH, HUT_BUFFER, MAP_W, MAP_H, BUILDINGS, TERRITORY, TERRITORY_DEFAULT, FREE_PLACE, HOUSE_TIERS, CONSUME, GROW_TIME, LEAVE_TIME, UPGRADE_TIME, PROD_BUFFER, CART_SPEED, CART_RANGE, IN_CAP, ROUTE_RANGE, FETCH_MAX, ROAD } from './config.js';
 import { passable } from './map.js';
 import { findPath } from './path.js';
+import { record } from './stats.js';
 import { speedAt, tread } from './roads.js';
 
 const N = MAP_W * MAP_H;
@@ -153,7 +154,7 @@ function tickPlayer(state, p, dt) {
     if (d <= 0) { supply[g] = have > 0 ? 1 : 0; continue; }
     let left = Math.min(have, d);
     const used = left;
-    for (const k of goods) { const take = Math.min(left, pl.res[k] || 0); pl.res[k] = (pl.res[k] || 0) - take; left -= take; }
+    for (const k of goods) { const take = Math.min(left, pl.res[k] || 0); pl.res[k] = (pl.res[k] || 0) - take; left -= take; record(state, p, 'used', k, take, 'Residents'); }
     supply[g] = used / d;
   }
   const supplied = g => (g in supply ? supply[g] : needStock(pl, g) > 0 ? 1 : 0);
@@ -172,6 +173,7 @@ function tickPlayer(state, p, dt) {
     h.happy += (sat - h.happy) * 0.15;
     const tax = h.residents * tier.tax * h.happy;
     pl.res.gold += tax / 60 * dt;
+    record(state, p, 'made', 'gold', tax / 60 * dt, 'Taxes');
     taxPerMin += tax;
 
     const foodOk = supplied('food') > 0.99;
@@ -198,7 +200,7 @@ function tickPlayer(state, p, dt) {
       if (!h.upBlock) {
         h.upT += dt;
         if (h.upT >= UPGRADE_TIME) {
-          for (const [k, v] of Object.entries(next.up || {})) pl.res[k] -= v;
+          for (const [k, v] of Object.entries(next.up || {})) { pl.res[k] -= v; record(state, p, 'used', k, v, 'House upgrades'); }
           h.tier++; h.upT = 0; h.happy = 1; state.territoryDirty = true;
           state.events.push({ type: 'houseUp', owner: p, tier: h.tier, id: h.id });
         }
@@ -468,7 +470,7 @@ export function updateProduction(state, dt) {
       if (b.out >= 2 * (prod.batch || PROD_BUFFER)) { b.status = 'full'; continue; }
       const missing = Object.entries(prod.in).filter(([k, v]) => (b.inStock[k] || 0) < v).map(([k]) => k);
       if (missing.length) { b.status = 'noinput'; b.missing = missing; continue; }
-      for (const [k, v] of Object.entries(prod.in)) b.inStock[k] -= v;
+      for (const [k, v] of Object.entries(prod.in)) { b.inStock[k] -= v; record(state, b.owner, 'used', k, v, BUILDINGS[b.type].name); }
       b.pt = 0;
     }
     b.status = 'working'; b.missing = null;
@@ -476,9 +478,10 @@ export function updateProduction(state, dt) {
     if (b.pt >= 1) {
       b.pt = null;
       b.out += Object.values(prod.out).reduce((a, v) => a + v, 0);
+      for (const [k, v] of Object.entries(prod.out)) record(state, b.owner, 'made', k, v, BUILDINGS[b.type].name);
       if (prod.side) {
         b.cycles = (b.cycles || 0) + 1;
-        if (b.cycles % prod.side.every === 0) { b.side = b.side || {}; b.side[prod.side.good] = (b.side[prod.side.good] || 0) + prod.side.n; }
+        if (b.cycles % prod.side.every === 0) { b.side = b.side || {}; b.side[prod.side.good] = (b.side[prod.side.good] || 0) + prod.side.n; record(state, b.owner, 'made', prod.side.good, prod.side.n, BUILDINGS[b.type].name); }
       }
     }
   }
