@@ -22,9 +22,9 @@ console.log('70 s without food: residents', s.players[0].residents, '| short', s
 s.players[0].res.food = 500;
 for (let t = 0; t < 120; t += 0.05) update(s, 0.05);
 console.log('upgrade check: hut tier', hs[0].tier, 'blocked by', hs[0].upBlock);
-s.players[0].res.bread = 50; s.players[0].res.wood = 500;
+s.players[0].res.bread = 50; s.players[0].res.fish = 50; s.players[0].res.wood = 500;
 for (let t = 0; t < 30; t += 0.05) update(s, 0.05);
-console.log('with bread: tiers', hs.map(h => h.tier).join(','), '| wood', s.players[0].res.wood.toFixed(0), '| events', s.events.filter(e => e.type === 'houseUp').length);
+console.log('with bread + fish: tiers', hs.map(h => h.tier).join(','), '| wood', s.players[0].res.wood.toFixed(0), '| events', s.events.filter(e => e.type === 'houseUp').length);
 // goal: force residents
 for (let k = 0; k < 12; k++) { const h = addBuilding(s, 'house', 0, tc.tx - 6 + (k % 6) * 2, tc.ty + 4 + Math.floor(k / 6) * 2, true); h.tier = 1; h.residents = 8; }
 s.players[0].res.bread = 999; s.players[0].res.food = 999;
