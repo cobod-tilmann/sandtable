@@ -18,7 +18,15 @@ export function initUI() {
     const goal = { res100: 100, res200: 200 }[state.goal];
     $('r-town').querySelector('b').textContent = (p.residents || 0) + (goal ? '/' + goal : '');
     $('r-town').firstChild.textContent = state.aiMode === 'friendly' && !state.provoked ? '☮️' : '🏘️';
-    for (const g of ['wheat', 'flour', 'bread', 'iron', 'tools', 'wool', 'cloth']) { const el = $('g-' + g); if (el) el.querySelector('b').textContent = Math.floor(p.res[g] || 0); }
+    // goods row: only goods this town has ever had (keeps the row short on a phone)
+    p.seen = p.seen || {};
+    for (const g of ['wheat', 'flour', 'bread', 'iron', 'tools', 'wool', 'cloth', 'sheep', 'meat', 'fish']) {
+      const el = $('g-' + g); if (!el) continue;
+      const n = Math.floor(p.res[g] || 0);
+      if (n > 0) p.seen[g] = 1;
+      el.hidden = !p.seen[g];
+      el.querySelector('b').textContent = n;
+    }
     const t = Math.floor(state.time);
     $('clock').textContent = (state.aiMode === 'friendly' && !state.provoked ? '☮️ ' : '') + `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
     $('idle-count').textContent = extra.idle ? extra.idle : '';

@@ -25,6 +25,7 @@ export function newMap() {
     amt: new Uint16Array(n),
     block: new Uint8Array(n),   // 1 = non-walkable building
     occ: new Int32Array(n),     // building id on tile (0 = none)
+    fish: new Uint8Array(n),    // fish in water tiles (see economy.js)
   };
 }
 
@@ -116,6 +117,8 @@ function tryGenerate(seed) {
     if (distToBase(cx, cy) < 14) continue;
     for (const [x, y] of blob(cx, cy, n)) sym(x, y, (a, b) => setRes(a, b, type));
   }
+
+  for (let i = 0; i < W * H; i++) if (map.terrain[i] === T.WATER) map.fish[i] = 20;
 
   // Keep the town center footprints and a ring around them clear
   for (const p of TC_POS) {

@@ -1,9 +1,10 @@
 // Anno-style economy: territory, residents in houses, consumption, taxes, house upgrades.
 // Runs inside sim.update(); no DOM access.
-import { PATROL, HOUSE_TERRITORY, TC_GROWTH, HUT_BUFFER, MAP_W, MAP_H, BUILDINGS, TERRITORY, TERRITORY_DEFAULT, FREE_PLACE, HOUSE_TIERS, CONSUME, GROW_TIME, LEAVE_TIME, UPGRADE_TIME, PROD_BUFFER, CART_SPEED, CART_RANGE, IN_CAP, ROUTE_RANGE, FETCH_MAX } from './config.js';
+import { NEED_GOODS, PATROL, HOUSE_TERRITORY, TC_GROWTH, HUT_BUFFER, MAP_W, MAP_H, BUILDINGS, TERRITORY, TERRITORY_DEFAULT, FREE_PLACE, HOUSE_TIERS, CONSUME, GROW_TIME, LEAVE_TIME, UPGRADE_TIME, PROD_BUFFER, CART_SPEED, CART_RANGE, IN_CAP, ROUTE_RANGE, FETCH_MAX } from './config.js';
 import { findPath } from './path.js';
 
 const N = MAP_W * MAP_H;
+const HOLE_MAX = 60; // unclaimed pockets up to this many tiles inside one player's land are absorbed
 
 // ---------- territory ----------
 
@@ -46,6 +47,25 @@ export function computeTerritory(state) {
       if (t[i] === -1 && Math.hypot(px - (ax + k * dx), py - (ay + k * dy)) <= r) t[i] = c.owner;
     }
   }
+  // absorb small unclaimed pockets completely surrounded by one player's land
+  const seen = new Uint8Array(N);
+  for (let s = 0; s < N; s++) {
+    if (t[s] !== -1 || seen[s]) continue;
+    const comp = [s]; seen[s] = 1;
+    let edge = false; const owners = new Set();
+    for (let k = 0; k < comp.length; k++) {
+      const i = comp[k], x = i % MAP_W, y = (i / MAP_W) | 0;
+      if (x === 0 || y === 0 || x === MAP_W - 1 || y === MAP_H - 1) edge = true;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= MAP_W || ny >= MAP_H) continue;
+        const j = ny * MAP_W + nx;
+        if (t[j] === -1) { if (!seen[j]) { seen[j] = 1; comp.push(j); } }
+        else owners.add(t[j]);
+      }
+    }
+    if (!edge && comp.length <= HOLE_MAX && owners.size === 1) { const o = [...owners][0]; for (const i of comp) t[i] = o; }
+  }
   state.territoryDirty = false;
   state.territoryVersion = (state.territoryVersion || 0) + 1;
 }
@@ -82,6 +102,7 @@ export function updateEconomy(state, dt) {
   state.econT += ECON_STEP;
   for (let p = 0; p < state.players.length; p++) tickPlayer(state, p, ECON_STEP);
   updateCorridors(state);
+  regrowFish(state);
 }
 
 // Corridors exist while watchmen patrol them; they lapse PATROL.lapse seconds after the last one.
@@ -112,6 +133,8 @@ export function chapelNear(state, b) {
   return state.ents.some(e => e.type === 'chapel' && e.owner === b.owner && e.done && !e.dead && Math.hypot(e.tx + e.size / 2 - cx, e.ty + e.size / 2 - cy) <= R);
 }
 
+export const needStock = (pl, need) => (NEED_GOODS[need] || [need]).reduce((a, k) => a + (pl.res[k] || 0), 0);
+
 function tickPlayer(state, p, dt) {
   const pl = state.players[p];
   const houses = state.ents.filter(e => e.type === 'house' && e.owner === p && e.done && !e.dead);
@@ -123,13 +146,15 @@ function tickPlayer(state, p, dt) {
   // 2) consume what is in stock; supply ratio per good (1 = fully supplied)
   const supply = {};
   for (const [g, d] of Object.entries(demand)) {
-    const have = pl.res[g] || 0;
+    const goods = NEED_GOODS[g] || [g];              // e.g. protein: fish first, then meat
+    const have = goods.reduce((a, k) => a + (pl.res[k] || 0), 0);
     if (d <= 0) { supply[g] = have > 0 ? 1 : 0; continue; }
-    const used = Math.min(have, d);
-    pl.res[g] = have - used;
+    let left = Math.min(have, d);
+    const used = left;
+    for (const k of goods) { const take = Math.min(left, pl.res[k] || 0); pl.res[k] = (pl.res[k] || 0) - take; left -= take; }
     supply[g] = used / d;
   }
-  const supplied = g => (g in supply ? supply[g] : (pl.res[g] || 0) > 0 ? 1 : 0);
+  const supplied = g => (g in supply ? supply[g] : needStock(pl, g) > 0 ? 1 : 0);
   // 3) each house: satisfaction, taxes, growth, leaving, upgrade
   let residents = 0, taxPerMin = 0;
   const short = new Set();
@@ -163,7 +188,7 @@ function tickPlayer(state, p, dt) {
     if (next && h.autoUp !== false) {
       if (h.residents < tier.cap) h.upBlock = 'full';
       else {
-        const missingNeed = next.needs.find(n => n === 'chapel' ? !chapelNear(state, h) : !((pl.res[n] || 0) > 0));
+        const missingNeed = next.needs.find(n => n === 'chapel' ? !chapelNear(state, h) : !(needStock(pl, n) > 0));
         const missingMat = Object.entries(next.up || {}).find(([k, v]) => (pl.res[k] || 0) < v);
         if (missingNeed) h.upBlock = missingNeed;
         else if (missingMat) h.upBlock = missingMat[0];
@@ -218,6 +243,7 @@ export function digCode(state, b) {
 }
 export function outputOf(b) {
   if (b.type === 'farm') return b.crop === 'wheat' ? 'wheat' : null;
+  if (b.type === 'sheepfarm') return b.raise === 'sheep' ? 'sheep' : 'wool';
   const gather = BUILDINGS[b.type].gather;
   if (gather) return DIG_GOOD[b.dig ?? gather.codes[0]];
   const p = BUILDINGS[b.type].prod;
@@ -255,6 +281,12 @@ export function setDig(state, b, code) {
   b.dig = code; b.routes = []; b.pt = null;
   autoLink(state, b);
   return true;
+}
+
+// Sheep farm: raise for wool (weaver) or for slaughter (butcher); routes are rebuilt for the new good.
+export function setRaise(state, b, mode) {
+  b.raise = mode; b.routes = []; b.out = 0; b.pt = null;
+  autoLink(state, b);
 }
 
 // Called when a building is finished or a field switches to wheat.
@@ -301,6 +333,25 @@ function workersOnSite(state, b) {
 }
 const workerOnSite = (state, b) => workersOnSite(state, b) > 0;
 const hasWorkers = (state, b) => state.ents.some(w => w.kind === 'u' && !w.dead && w.task && w.task.k === 'work' && w.task.id === b.id);
+
+// ---------- fish ----------
+// map.fish[i] = fish in a water tile (0..FISH_MAX); fished water recovers slowly.
+export const FISH_MAX = 20;
+export function fishInReach(state, b, min = 3) {
+  const R = BUILDINGS[b.type].fish.radius, m = state.map;
+  const [cx, cy] = center(b);
+  for (let y = Math.max(0, Math.floor(cy - R)); y <= Math.min(MAP_H - 1, Math.floor(cy + R)); y++)
+    for (let x = Math.max(0, Math.floor(cx - R)); x <= Math.min(MAP_W - 1, Math.floor(cx + R)); x++) {
+      const i = y * MAP_W + x;
+      if (m.terrain[i] === 1 && m.fish[i] >= min && Math.hypot(x + 0.5 - cx, y + 0.5 - cy) <= R) return true;
+    }
+  return false;
+}
+function regrowFish(state) {
+  const m = state.map;
+  if (!m.fish) return;
+  for (let i = 0; i < m.fish.length; i++) if (m.terrain[i] === 1 && m.fish[i] < FISH_MAX && Math.random() < 1 / 150) m.fish[i]++; // ~1 fish per tile every 2.5 min
+}
 
 // any resource tile of `code` within `radius` of the building centre
 export function resourceInRadius(state, b, code, radius) {
@@ -357,6 +408,11 @@ export function updateProduction(state, dt) {
       }
     }
     // --- gathering huts: their workers do the work, the hut only stores and ships ---
+    const fishDef = BUILDINGS[b.type].fish;
+    if (fishDef) {
+      b.status = !hasWorkers(state, b) ? 'noworker' : (b.out || 0) >= HUT_BUFFER ? 'full' : !fishInReach(state, b) ? 'nofish' : 'working';
+      continue;
+    }
     const gather = BUILDINGS[b.type].gather;
     if (gather) {
       b.status = !hasWorkers(state, b) ? 'noworker' : (b.out || 0) >= HUT_BUFFER ? 'full' : !resourceInRadius(state, b, digCode(state, b), gather.radius) ? 'nores' : 'working';

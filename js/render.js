@@ -195,6 +195,8 @@ export function createRenderer(canvas, mini) {
     }
     // placement ghost
     if (ui.placing === 'tower' && ui.ghost) towerReach(ctx, state, ui.ghost);
+    if (ui.placing === 'fishery' && ui.ghost) fishRadius(ctx, state, { tx: ui.ghost.tx, ty: ui.ghost.ty, size: 2 });
+    for (const id of sel) { const b = state.byId.get(id); if (b && b.type === 'fishery') fishRadius(ctx, state, b); }
     if (ui.placing && ui.ghost && BUILDINGS[ui.placing].gather) workRadius(ctx, state, { type: ui.placing, tx: ui.ghost.tx, ty: ui.ghost.ty, size: BUILDINGS[ui.placing].size });
     for (const id of sel) { const b = state.byId.get(id); if (b && b.kind === 'b' && BUILDINGS[b.type].gather) workRadius(ctx, state, b); }
     if (ui.placing && ui.ghost) {
@@ -253,7 +255,7 @@ export function createRenderer(canvas, mini) {
   return { resize, draw, drawMinimap, rebuildTerrain, get size() { return { W, H }; } };
 }
 
-const NEED_ICON = { food: '🍖', bread: '🍞', cloth: '🧶', chapel: '⛪', wood: '🪵', tools: '🛠️' };
+const NEED_ICON = { food: '🍖', bread: '🍞', protein: '🐟', cloth: '🧶', chapel: '⛪', wood: '🪵', tools: '🛠️' };
 function houseBubble(state, b) {
   const miss = houseInfo(state, b).needs.find(n => !n.ok);
   if (miss) return NEED_ICON[miss.need];
@@ -362,6 +364,20 @@ function workRadius(c, state, b) {
     c.strokeRect(x * TILE + 2, y * TILE + 2, TILE - 4, TILE - 4);
   }
 }
+// fishery reach: circle + water tiles shaded by how much fish they hold
+function fishRadius(c, state, b) {
+  const R = BUILDINGS.fishery.fish.radius, cx = b.tx + b.size / 2, cy = b.ty + b.size / 2;
+  c.strokeStyle = 'rgba(170,220,255,0.9)'; c.lineWidth = 2; c.setLineDash([6, 5]);
+  c.beginPath(); c.arc(cx * TILE, cy * TILE, R * TILE, 0, Math.PI * 2); c.stroke(); c.setLineDash([]);
+  for (let y = Math.floor(cy - R); y <= cy + R; y++) for (let x = Math.floor(cx - R); x <= cx + R; x++) {
+    if (x < 0 || y < 0 || x >= MAP_W || y >= MAP_H) continue;
+    const i = y * MAP_W + x;
+    if (state.map.terrain[i] !== 1 || Math.hypot(x + 0.5 - cx, y + 0.5 - cy) > R) continue;
+    const f = (state.map.fish ? state.map.fish[i] : 20) / 20;
+    c.fillStyle = `rgba(${Math.round(255 * (1 - f))},${Math.round(200 * f + 40)},255,0.35)`;
+    c.fillRect(x * TILE + 3, y * TILE + 3, TILE - 6, TILE - 6);
+  }
+}
 function patrolLine(c, state, aId, bId, now) {
   const a = state.byId.get(aId), b = state.byId.get(bId);
   if (!a || !b) return;
@@ -390,7 +406,7 @@ function serviceRing(c, cx, cy, r) {
   c.fillStyle = 'rgba(255,230,150,0.07)'; c.fill();
 }
 function prodBubble(b) {
-  return { noworker: '👷', nostore: '📦', full: '⏸️', nores: '🚫', noinput: b.missing && RES_ICON[b.missing[0]] }[b.status] || null;
+  return { noworker: '👷', nostore: '📦', full: '⏸️', nores: '🚫', nofish: '🐟', noinput: b.missing && RES_ICON[b.missing[0]] }[b.status] || null;
 }
 function drawCart(c, cart, now) {
   const x = cart.x * TILE, y = cart.y * TILE;
@@ -483,6 +499,8 @@ const DRESS = {
   Baker:    { hat: 'toque', tool: 'peel', apron: '#f4f0e6' },
   Smith:    { hat: 'dark', tool: 'hammer', apron: '#5a3d22' },
   Shepherd: { hat: 'greenhood', tool: 'crook', toolAlways: true },
+  Fisher:   { hat: 'sou', tool: 'none', apron: '#d8b13a' },
+  Butcher:  { hat: 'whitecap', tool: 'cleaver', apron: '#f0e8e8' },
   Weaver:   { hat: 'scarf', tool: 'none', apron: '#8e6aa8' },
 };
 function drawHat(c, h) {
@@ -494,6 +512,7 @@ function drawHat(c, h) {
     case 'toque': c.fillStyle = '#ffffff'; c.fillRect(-3, -25, 6, 6); circle(c, 0, -25, 3.5); break;
     case 'dark': c.fillStyle = '#3a3330'; c.beginPath(); c.arc(0, -17.5, 3.8, Math.PI, 0); c.fill(); break;
     case 'greenhood': c.fillStyle = '#5a7d3a'; c.beginPath(); c.arc(0, -16.5, 4.6, Math.PI * 0.95, Math.PI * 2.05); c.fill(); break;
+    case 'sou': c.fillStyle = '#e0b83a'; c.beginPath(); c.ellipse(0, -18.5, 5.5, 2, 0, 0, Math.PI * 2); c.fill(); c.beginPath(); c.arc(0, -19, 3, Math.PI, 0); c.fill(); break;
     case 'scarf': c.fillStyle = '#7a4a8a'; c.beginPath(); c.arc(0, -17, 4, Math.PI, 0); c.fill(); c.fillRect(2.5, -17, 2, 4); break;
     default: c.fillStyle = '#c9a25a'; c.beginPath(); c.ellipse(0, -18.5, 5, 1.8, 0, 0, Math.PI * 2); c.fill();
   }
@@ -506,6 +525,7 @@ function drawTool(c, t) {
     case 'scythe': c.fillRect(-0.75, -12, 1.5, 12); c.strokeStyle = '#c9ced6'; c.lineWidth = 1.3; c.beginPath(); c.moveTo(0, -12); c.quadraticCurveTo(6, -12, 7, -8); c.stroke(); break;
     case 'crook': c.strokeStyle = '#7a5230'; c.lineWidth = 1.3; c.beginPath(); c.moveTo(0, 2); c.lineTo(0, -12); c.arc(2, -12, 2, Math.PI, 0); c.stroke(); break;
     case 'peel': c.fillRect(-0.6, -11, 1.2, 11); c.fillStyle = '#c49a5a'; c.fillRect(-2.5, -13, 5, 3); break;
+    case 'cleaver': c.fillRect(-0.7, -6, 1.4, 6); c.fillStyle = '#c9ced6'; c.fillRect(-0.5, -11, 4, 5); break;
     case 'sack': c.fillStyle = '#e8dfca'; c.beginPath(); c.ellipse(0, -5, 3, 3.5, 0, 0, Math.PI * 2); c.fill(); break;
     case 'none': break;
     default: c.fillRect(-0.75, -9, 1.5, 9); c.fillStyle = '#9aa0a8'; c.fillRect(-2.5, -10, 5, 2.5);
@@ -520,11 +540,17 @@ function drawUnit(c, u, now, job) {
   c.save();
   c.translate(x, y - bob);
   c.scale(u.face || 1, 1);
-  c.fillStyle = 'rgba(0,0,0,0.28)'; ellipse(c, 0, bob + 1, 7, 3);
+  if (u.boat) {
+    // rowing boat
+    c.fillStyle = '#6b4a2b'; c.beginPath(); c.moveTo(-11, -3); c.lineTo(11, -3); c.lineTo(8, 2); c.lineTo(-8, 2); c.closePath(); c.fill();
+    c.fillStyle = '#8a5f37'; c.fillRect(-10, -4, 20, 1.5);
+    c.strokeStyle = 'rgba(255,255,255,0.35)'; c.lineWidth = 1; c.beginPath(); c.moveTo(-13, 3); c.quadraticCurveTo(0, 6, 13, 3); c.stroke();
+    if (u.working) { c.strokeStyle = '#3a2a18'; c.beginPath(); c.moveTo(4, -12); c.lineTo(14, -20); c.stroke(); c.strokeStyle = 'rgba(255,255,255,0.6)'; c.beginPath(); c.moveTo(14, -20); c.lineTo(15, -2); c.stroke(); }
+  } else { c.fillStyle = 'rgba(0,0,0,0.28)'; ellipse(c, 0, bob + 1, 7, 3); }
   // legs
   c.fillStyle = '#3b3128';
   const step = u.moving ? Math.sin(now / 90 + u.id) * 2 : 0;
-  c.fillRect(-3 + step * 0.5, -4, 2, 5); c.fillRect(1 - step * 0.5, -4, 2, 5);
+  if (!u.boat) { c.fillRect(-3 + step * 0.5, -4, 2, 5); c.fillRect(1 - step * 0.5, -4, 2, 5); }
   // body
   c.fillStyle = shade(col, u.type === 'villager' ? 1.0 : 0.85);
   c.beginPath(); c.roundRect(-5, -13, 10, 10, 3); c.fill();
@@ -585,7 +611,7 @@ function drawUnit(c, u, now, job) {
   if (u.swing > 0) u.swing -= 1 / 60;
 }
 
-const SIGN = { mill: RES_ICON.flour, bakery: RES_ICON.bread, toolmaker: RES_ICON.tools, ironmine: RES_ICON.iron, weaver: RES_ICON.cloth, sheepfarm: RES_ICON.wool, lumberjack: RES_ICON.wood, storehouse: '📦', barracks: '⚔️', chapel: '⛪' };
+const SIGN = { fishery: RES_ICON.fish, butcher: RES_ICON.meat, mill: RES_ICON.flour, bakery: RES_ICON.bread, toolmaker: RES_ICON.tools, ironmine: RES_ICON.iron, weaver: RES_ICON.cloth, sheepfarm: RES_ICON.wool, lumberjack: RES_ICON.wood, storehouse: '📦', barracks: '⚔️', chapel: '⛪' };
 function drawBuilding(c, b, now) {
   const def = BUILDINGS[b.type];
   const col = PLAYER_COLORS[b.owner];
@@ -637,6 +663,21 @@ function drawBuilding(c, b, now) {
       c.fillStyle = '#8e8a80'; c.fillRect(x + s - 16, y + 6, 7, s * 0.3);
       c.fillStyle = b.status === 'working' ? '#ffb347' : '#3a2a18'; c.beginPath(); c.arc(x + 18, y + s - 10, 6, Math.PI, 0); c.fill(); c.fillRect(x + 12, y + s - 10, 12, 4);
       c.fillStyle = '#4a3420'; c.fillRect(x + s - 22, y + s - 15, 8, 11);
+      break;
+    }
+    case 'fishery': {
+      c.fillStyle = '#8a6a43'; c.fillRect(x + 4, y + s * 0.45, s - 12, s * 0.55 - 4);
+      c.fillStyle = shade(col, 0.8); c.beginPath(); c.moveTo(x + 1, y + s * 0.48); c.lineTo(x + (s - 8) / 2 + 2, y + 12); c.lineTo(x + s - 7, y + s * 0.48); c.closePath(); c.fill();
+      c.strokeStyle = '#3a2a18'; c.lineWidth = 0.8;                                            // drying net
+      for (let k = 0; k < 4; k++) { c.beginPath(); c.moveTo(x + s - 8, y + 10 + k * 4); c.lineTo(x + s - 1, y + 10 + k * 4); c.stroke(); c.beginPath(); c.moveTo(x + s - 8 + k * 2.3, y + 10); c.lineTo(x + s - 8 + k * 2.3, y + 22); c.stroke(); }
+      c.fillStyle = '#4a3420'; c.fillRect(x + 12, y + s - 13, 7, 9);
+      break;
+    }
+    case 'butcher': {
+      c.fillStyle = '#c9b8a0'; c.fillRect(x + 4, y + s * 0.42, s - 8, s * 0.58 - 4);
+      c.fillStyle = '#8c2f2a'; c.beginPath(); c.moveTo(x + 2, y + s * 0.45); c.lineTo(x + s / 2, y + 10); c.lineTo(x + s - 2, y + s * 0.45); c.closePath(); c.fill();
+      c.fillStyle = shade(col, 0.85); for (let k = 0; k < 5; k++) c.fillRect(x + 4 + k * ((s - 8) / 5), y + s * 0.42, (s - 8) / 10, 4); // awning stripes
+      c.fillStyle = '#4a3420'; c.fillRect(x + s / 2 - 4, y + s - 14, 8, 10);
       break;
     }
     case 'sheepfarm': {
@@ -754,7 +795,7 @@ function drawBuilding(c, b, now) {
     }
   }
   // small sign with what the building makes
-  const sign = b.type === 'ironmine' ? RES_ICON[outputOf(b)] : SIGN[b.type];
+  const sign = b.type === 'ironmine' || b.type === 'sheepfarm' ? RES_ICON[outputOf(b)] : SIGN[b.type];
   if (sign && b.done) {
     const sx = x + s - 9, sy = y + s * 0.42;
     c.fillStyle = '#f3e6c4'; c.strokeStyle = '#5a4026'; c.lineWidth = 1.2;

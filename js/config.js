@@ -20,8 +20,8 @@ export const TILE_RES = {
 export const FARM_RATE = 0.45;
 
 // Goods made in production chains (shown in the second row of the top bar)
-export const GOODS = ['wheat', 'flour', 'bread', 'iron', 'tools', 'wool', 'cloth'];
-export const START_RES = { food: 200, wood: 200, gold: 100, stone: 100, wheat: 0, flour: 0, bread: 0, iron: 0, tools: 0, wool: 0, cloth: 0 };
+export const GOODS = ['wheat', 'flour', 'bread', 'iron', 'tools', 'wool', 'cloth', 'sheep', 'meat', 'fish'];
+export const START_RES = { food: 200, wood: 200, gold: 100, stone: 100, wheat: 0, flour: 0, bread: 0, iron: 0, tools: 0, wool: 0, cloth: 0, sheep: 0, meat: 0, fish: 0 };
 
 // speed in tiles/second, range in tiles, cooldown in seconds, time = train seconds
 export const UNITS = {
@@ -45,7 +45,11 @@ export const BUILDINGS = {
   // production: one worker (villager); takes inputs from stock, a cart brings the output to the nearest Storehouse/Town Center
   mill:       { name: 'Mill',        size: 2, hp: 400, sight: 3, cost: { wood: 100, stone: 20 }, buildTime: 25, armor: 2, prod: { in: { wheat: 2 }, out: { flour: 1 }, time: 10 } },
   bakery:     { name: 'Bakery',      size: 2, hp: 400, sight: 3, cost: { wood: 80, stone: 30 },  buildTime: 25, armor: 2, prod: { in: { flour: 1 }, out: { bread: 2 }, time: 10 } },
-  sheepfarm:  { name: 'Sheep Farm',  short: 'Sheep', size: 2, hp: 300, sight: 3, cost: { wood: 80 }, buildTime: 20, armor: 1, prod: { in: {}, out: { wool: 1 }, time: 12 } },
+  // sheep farm raises sheep for wool (weaver) or for slaughter (butcher) – switch in its panel
+  sheepfarm:  { name: 'Sheep Farm',  short: 'Sheep', size: 2, hp: 300, sight: 3, cost: { wood: 80 }, buildTime: 20, armor: 1, prod: { in: {}, out: { wool: 1 }, time: 12, alt: { sheep: 1 } } },
+  butcher:    { name: 'Butcher',     size: 2, hp: 400, sight: 3, cost: { wood: 80, stone: 20 }, buildTime: 25, armor: 2, prod: { in: { sheep: 1 }, out: { meat: 3 }, time: 12 } },
+  // fishery: its fisher rows out onto water within `radius`; fished spots recover slowly
+  fishery:    { name: 'Fishery',     size: 2, hp: 300, sight: 5, cost: { wood: 70 }, buildTime: 20, armor: 1, prod: { in: {}, out: { fish: 1 }, time: 0, batch: 10 }, fish: { radius: 7, rate: 0.5, carry: 10 } },
   weaver:     { name: 'Weaver',      size: 2, hp: 400, sight: 3, cost: { wood: 100, stone: 30 }, buildTime: 25, armor: 2, prod: { in: { wool: 2 }, out: { cloth: 1 }, time: 12 } },
   chapel:     { name: 'Chapel',      size: 2, hp: 600, sight: 4, cost: { wood: 120, stone: 80 }, buildTime: 40, armor: 3, service: 10 },
   // gathering hut: its workers (loggers) fell trees within `radius` and bring the wood to the hut
@@ -61,12 +65,12 @@ export const BUILDINGS = {
 };
 
 // Order of the build menu for villagers
-export const BUILD_MENU = ['marker', 'house', 'farm', 'storehouse', 'lumberjack', 'mill', 'bakery', 'sheepfarm', 'weaver', 'chapel', 'ironmine', 'toolmaker', 'barracks', 'tower', 'towncenter'];
+export const BUILD_MENU = ['fishery', 'butcher', 'marker', 'house', 'farm', 'storehouse', 'lumberjack', 'mill', 'bakery', 'sheepfarm', 'weaver', 'chapel', 'ironmine', 'toolmaker', 'barracks', 'tower', 'towncenter'];
 // Build menu groups (value streams); tapping a group shows its buildings
 export const BUILD_GROUPS = [
   { id: 'town',  icon: '🏠', label: 'Town',     items: ['house', 'storehouse', 'marker', 'chapel', 'towncenter'] },
-  { id: 'food',  icon: '🌾', label: 'Food',     items: ['farm', 'mill', 'bakery'] },
-  { id: 'cloth', icon: '🧶', label: 'Cloth',    items: ['sheepfarm', 'weaver'] },
+  { id: 'food',  icon: '🌾', label: 'Food',     items: ['farm', 'mill', 'bakery', 'fishery', 'butcher'] },
+  { id: 'cloth', icon: '🐑', label: 'Sheep',    items: ['sheepfarm', 'weaver', 'butcher'] },
   { id: 'tools', icon: '⛏️', label: 'Raw & tools', items: ['lumberjack', 'ironmine', 'toolmaker'] },
   { id: 'army',  icon: '⚔️', label: 'Military', items: ['barracks', 'tower'] },
 ];
@@ -93,10 +97,12 @@ export const FREE_PLACE = ['towncenter', 'storehouse', 'tower'];
 // tax = gold per resident per minute at full satisfaction. up = cost to upgrade INTO this tier.
 export const HOUSE_TIERS = [
   { name: 'Peasant hut',   people: 'Peasants', cap: 4,  needs: ['food'],                              tax: 2 },
-  { name: 'Citizen house', people: 'Citizens', cap: 8,  needs: ['food', 'bread'],                     tax: 3, up: { wood: 25 } },
-  { name: 'Townhouse',     people: 'Patricians', cap: 12, needs: ['food', 'bread', 'cloth', 'chapel'], tax: 4, up: { wood: 40, tools: 2 } },
+  { name: 'Citizen house', people: 'Citizens', cap: 8,  needs: ['food', 'bread', 'protein'],                     tax: 3, up: { wood: 25 } },
+  { name: 'Townhouse',     people: 'Patricians', cap: 12, needs: ['food', 'bread', 'protein', 'cloth', 'chapel'], tax: 4, up: { wood: 40, tools: 2 } },
 ];
-export const CONSUME = { food: 1, bread: 0.5, cloth: 0.3 };   // per resident per minute
+export const CONSUME = { food: 1, bread: 0.5, protein: 0.4, cloth: 0.3 };   // per resident per minute
+// composite needs: satisfied by any of these goods (taken in this order)
+export const NEED_GOODS = { protein: ['fish', 'meat'] };
 export const GROW_TIME = 15;       // s per new resident while needs are met
 export const LEAVE_TIME = 20;      // s per resident leaving while food is short
 export const UPGRADE_TIME = 20;    // s a full house must have its next tier's needs before upgrading
@@ -109,7 +115,7 @@ export const GOALS = [
 export const PLAYER_COLORS = ['#2f6fdf', '#d6402f'];
 export const PLAYER_NAMES = ['You', 'Enemy'];
 
-export const RES_ICON = { food: '🍖', wood: '🪵', gold: '🪙', stone: '🪨', wheat: '🌾', flour: '🍚', bread: '🍞', iron: '⛓️', tools: '🛠️', wool: '🐑', cloth: '🧶' };
+export const RES_ICON = { food: '🍖', wood: '🪵', gold: '🪙', stone: '🪨', wheat: '🌾', flour: '🍚', bread: '🍞', iron: '⛓️', tools: '🛠️', wool: '🐑', cloth: '🧶', sheep: '🐏', meat: '🥩', fish: '🐟', protein: '🐟' };
 export const PROD_BUFFER = 4;      // default cart load (prod.batch overrides); a building stops producing at 2 loads in store
 export const CART_SPEED = 2.2;     // tiles/s
 export const CART_RANGE = 16;      // max distance (tiles) to a Storehouse/Town Center for carts
@@ -118,4 +124,4 @@ export const ROUTE_RANGE = 12;     // max distance (tiles, centre to centre) of 
 export const FETCH_MAX = 6;
 export const HUT_BUFFER = 45;      // wood a lumberjack hut holds before its loggers wait
 // What a villager working at a building is called (and how it is dressed)
-export const JOBS = { farm: 'Farmer', lumberjack: 'Logger', ironmine: 'Miner', mill: 'Miller', bakery: 'Baker', toolmaker: 'Smith', sheepfarm: 'Shepherd', weaver: 'Weaver' };        // goods a cart fetches from the storehouse per trip
+export const JOBS = { farm: 'Farmer', lumberjack: 'Logger', ironmine: 'Miner', mill: 'Miller', bakery: 'Baker', toolmaker: 'Smith', sheepfarm: 'Shepherd', weaver: 'Weaver', butcher: 'Butcher', fishery: 'Fisher' };        // goods a cart fetches from the storehouse per trip

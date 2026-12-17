@@ -1,6 +1,7 @@
 // Simple scripted computer opponent. Uses the same commands as the player.
 import { UNITS, BUILDINGS, POP_MAX } from './config.js';
 import { TC_POS, findNearestResource } from './map.js';
+import { setRaise } from './economy.js';
 import { activeWorkers, workerSlots, cmdWork, cmdSetCrop, atPeace, cmdRepair, cmdTrain, cmdPlaceBuilding, cmdGather, cmdFarm, cmdMove, canPlace, canAfford, centerOf, distToRect, rectOf } from './sim.js';
 
 const SHARE = { food: 0.5, wood: 0.32, gold: 0.18 };
@@ -64,7 +65,7 @@ function think(state, p, ai) {
   else if (vills.length >= 14 && has('barracks').length && !building.length) {
     // tools first (army), then bread (citizens); cloth + chapel once citizens live here (townhouses)
     const citizens = bs.some(b => b.type === 'house' && b.tier >= 1);
-    const plan = [['lumberjack', 1], ['ironmine', 1], ['toolmaker', 1], ['mill', 1], ['bakery', 1], ...(citizens ? [['chapel', 1], ['mill', 2], ['bakery', 2], ['sheepfarm', 2], ['weaver', 1]] : [])];
+    const plan = [['lumberjack', 1], ['ironmine', 1], ['toolmaker', 1], ['mill', 1], ['bakery', 1], ['sheepfarm', 1], ['butcher', 1], ...(citizens ? [['chapel', 1], ['mill', 2], ['bakery', 2], ['sheepfarm', 3], ['weaver', 1]] : [])];
     for (const [t, n] of plan) {
       if (has(t).length >= n) continue;
       if (!canAfford(state, p, BUILDINGS[t].cost)) break;
@@ -75,6 +76,12 @@ function think(state, p, ai) {
       } else build(state, p, t, base, vills, 4);
       break;
     }
+  }
+
+  // --- one sheep farm raises sheep for the butcher (citizens need meat) ---
+  if (has('butcher').some(b => b.done) && !has('sheepfarm').some(b => b.raise === 'sheep')) {
+    const sf = has('sheepfarm').find(b => b.done);
+    if (sf) setRaise(state, sf, 'sheep');
   }
 
   // --- production: workers and wheat fields ---

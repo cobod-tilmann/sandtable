@@ -42,7 +42,7 @@ export function serialize(state) {
   const m = state.map;
   return JSON.stringify({
     ...state, byId: undefined, events: [], dirtyTiles: [], visible: undefined, territory: undefined, territoryDirty: true,
-    map: { terrain: Array.from(m.terrain), res: Array.from(m.res), amt: Array.from(m.amt) },
+    map: { terrain: Array.from(m.terrain), res: Array.from(m.res), amt: Array.from(m.amt), fish: Array.from(m.fish || []) },
     explored: Array.from(state.explored),
   });
 }
@@ -56,12 +56,13 @@ export function deserialize(json) {
     w: MAP_W, h: MAP_H,
     terrain: Uint8Array.from(d.map.terrain), res: Uint8Array.from(d.map.res), amt: Uint16Array.from(d.map.amt),
     block: new Uint8Array(n), occ: new Int32Array(n),
+    fish: d.map.fish && d.map.fish.length ? Uint8Array.from(d.map.fish) : Uint8Array.from(d.map.terrain, t => t === 1 ? 20 : 0),
   };
   d.explored = Uint8Array.from(d.explored);
   d.visible = new Uint8Array(n);
   d.byId = new Map();
   d.events = []; d.dirtyTiles = []; d.projectiles = d.projectiles || []; d.carts = d.carts || [];
-  for (const p of d.players) for (const g of ['wheat', 'flour', 'bread', 'iron', 'tools', 'wool', 'cloth']) p.res[g] = p.res[g] || 0;
+  for (const p of d.players) for (const g of ['wheat', 'flour', 'bread', 'iron', 'tools', 'wool', 'cloth', 'sheep', 'meat', 'fish']) p.res[g] = p.res[g] || 0;
   for (const e of d.ents) {
     d.byId.set(e.id, e);
     if (e.kind === 'b') markFootprint(d, e, true);
@@ -189,6 +190,11 @@ export function canPlace(state, type, tx, ty, owner, opts = {}) { return !placeP
 // null if the building can go there, otherwise 'blocked' | 'territory'
 export function placeProblem(state, type, tx, ty, owner, opts = {}) {
   if (!canPlaceTiles(state, type, tx, ty, opts)) return 'blocked';
+  if (BUILDINGS[type].fish) {
+    let water = false;
+    for (let y = ty - 2; y < ty + BUILDINGS[type].size + 2 && !water; y++) for (let x = tx - 2; x < tx + BUILDINGS[type].size + 2; x++) if (inBounds(x, y) && state.map.terrain[idx(x, y)] === 1) { water = true; break; }
+    if (!water) return 'nowater';
+  }
   const gather = BUILDINGS[type].gather;
   if (gather && !gather.codes.some(code => resourceInRadius(state, { tx, ty, size: BUILDINGS[type].size }, code, gather.radius))) return gather.codes.includes(R.TREE) ? 'notrees' : 'nodeposit';
   if (!inTerritory(state, type, tx, ty, owner)) return 'territory';
@@ -220,7 +226,7 @@ function canPlaceTiles(state, type, tx, ty, { gap = 0, needExplored = false } = 
 export function cmdPlaceBuilding(state, owner, type, tx, ty, builderIds, { queue = false } = {}) {
   const def = BUILDINGS[type];
   const problem = placeProblem(state, type, tx, ty, owner, { needExplored: owner === 0 });
-  if (problem) return { ok: false, reason: problem === 'territory' ? 'Outside your territory' : problem === 'nodeposit' ? 'A Mine needs iron, gold or stone within 5 tiles' : problem === 'notrees' ? 'No trees within 6 tiles' : 'Cannot build there' };
+  if (problem) return { ok: false, reason: problem === 'territory' ? 'Outside your territory' : problem === 'nodeposit' ? 'A Mine needs iron, gold or stone within 5 tiles' : problem === 'notrees' ? 'No trees within 6 tiles' : problem === 'nowater' ? 'A Fishery must be built at the shore' : 'Cannot build there' };
   if (!canAfford(state, owner, def.cost)) return { ok: false, reason: 'Not enough ' + missing(state, owner, def.cost).join(' & ') };
   pay(state, owner, def.cost);
   const b = addBuilding(state, type, owner, tx, ty, false);
@@ -595,6 +601,11 @@ function nudge(state, u, dx, dy) {
 
 function updateUnit(state, u, dt) {
   const def = UNITS[u.type];
+  if (u.boat && !(u.task && u.task.k === 'work')) {
+    const tl = nearestFreeTile(state.map, Math.floor(u.x), Math.floor(u.y));
+    if (tl) { u.x = tl[0] + 0.5; u.y = tl[1] + 0.5; }
+    u.boat = false; u.path = null;
+  }
   u.cd = Math.max(0, u.cd - dt);
   u.moving = false; u.working = false;
   const t = u.task;
@@ -826,6 +837,7 @@ function doWork(state, u, t, dt) {
   const others = activeWorkers(state, b).filter(w => w !== u);
   if (others.length >= workerSlots(b) && others.every(w => w.id < u.id)) { u.task = null; return; } // over-staffed: newest leaves
   if (BUILDINGS[b.type].gather) return doGatherJob(state, u, t, b, dt);
+  if (BUILDINGS[b.type].fish) return doFishJob(state, u, t, b, dt);
   if (t.ph === 'go') {
     const r = approach(state, u, rectOf(b), INTERACT, dt);
     if (r === 'arrived') t.ph = 'work'; else if (r === 'fail') u.task = null;
@@ -834,6 +846,125 @@ function doWork(state, u, t, dt) {
   if (distToRect(u.x, u.y, rectOf(b)) > INTERACT + 0.3) { t.ph = 'go'; return; } // pushed away
   u.working = b.pt != null;
   u.face = b.tx + b.size / 2 >= u.x ? 1 : -1;
+}
+
+// ---- fishers: walk to the shore, row out to a spot with fish, fish it out, row back, bring the catch ----
+const isWater = (map, x, y) => inBounds(x, y) && map.terrain[idx(x, y)] === 1;
+// shore point for a hut: a water tile in reach next to walkable land, nearest to the hut
+function landing(state, b) {
+  const map = state.map, [cx, cy] = centerOf(b), R = BUILDINGS[b.type].fish.radius;
+  let best = null, bd = Infinity;
+  for (let y = Math.floor(cy - R); y <= cy + R; y++) for (let x = Math.floor(cx - R); x <= cx + R; x++) {
+    if (!isWater(map, x, y)) continue;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      if (!passable(map, x + dx, y + dy)) continue;
+      const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+      if (d < bd) { bd = d; best = { wx: x, wy: y, lx: x + dx, ly: y + dy }; }
+    }
+  }
+  return best;
+}
+// breadth-first path over water tiles (lakes are small)
+function waterPath(map, sx, sy, tx, ty) {
+  const start = idx(sx, sy), goal = idx(tx, ty), prev = new Map([[start, -1]]), q = [start];
+  for (let k = 0; k < q.length; k++) {
+    const i = q[k];
+    if (i === goal) break;
+    const x = i % MAP_W, y = (i / MAP_W) | 0;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+      const nx = x + dx, ny = y + dy;
+      if (!isWater(map, nx, ny) || (dx && dy && (!isWater(map, x + dx, y) || !isWater(map, x, y + dy)))) continue;
+      const j = idx(nx, ny);
+      if (!prev.has(j)) { prev.set(j, i); q.push(j); }
+    }
+  }
+  if (!prev.has(goal)) return null;
+  const path = [];
+  for (let i = goal; i !== start; i = prev.get(i)) path.push([(i % MAP_W) + 0.5, ((i / MAP_W) | 0) + 0.5]);
+  return path.reverse();
+}
+// best fishing spot in reach and on the same lake as the landing: most fish around it
+function fishingSpot(state, b, land) {
+  const map = state.map, [cx, cy] = centerOf(b), R = BUILDINGS[b.type].fish.radius;
+  let best = null, bv = 4;
+  for (let y = Math.floor(cy - R); y <= cy + R; y++) for (let x = Math.floor(cx - R); x <= cx + R; x++) {
+    if (!isWater(map, x, y) || Math.hypot(x + 0.5 - cx, y + 0.5 - cy) > R) continue;
+    let v = 0;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (isWater(map, x + dx, y + dy)) v += map.fish[idx(x + dx, y + dy)];
+    if (v > bv && waterPath(map, land.wx, land.wy, x, y)) { bv = v; best = { x, y }; }
+  }
+  return best;
+}
+function rowAlong(u, dt) {
+  let budget = 1.4 * dt;
+  while (u.path && u.path.length && budget > 0) {
+    const [px, py] = u.path[0], d = Math.hypot(px - u.x, py - u.y);
+    if (d <= budget) { u.x = px; u.y = py; u.path.shift(); budget -= d; }
+    else { if (Math.abs(px - u.x) > 0.01) u.face = px > u.x ? 1 : -1; u.x += (px - u.x) / d * budget; u.y += (py - u.y) / d * budget; budget = 0; }
+  }
+  u.moving = true;
+  return !u.path || !u.path.length;
+}
+function doFishJob(state, u, t, b, dt) {
+  const f = BUILDINGS[b.type].fish, map = state.map;
+  if (u.carry.res !== 'fish') u.carry = { res: 'fish', n: 0 };
+  const land = t.land || (t.land = landing(state, b));
+  if (!land) { u.task = null; return; }
+  switch (t.ph) {
+    case 'go': case 'work': t.ph = u.carry.n >= f.carry ? 'home' : 'shore'; return;
+    case 'shore': {   // walk to the landing and get into the boat
+      const r = approach(state, u, { x: land.lx, y: land.ly, w: 1, h: 1 }, 0, dt);
+      if (r === 'fail') { u.task = null; return; }
+      if (r !== 'arrived') return;
+      const spot = fishingSpot(state, b, land);
+      if (!spot) { t.ph = 'wait'; return; }
+      u.boat = true; u.x = land.wx + 0.5; u.y = land.wy + 0.5;
+      t.spot = spot; u.path = waterPath(map, land.wx, land.wy, spot.x, spot.y) || [];
+      t.ph = 'row';
+      return;
+    }
+    case 'row': if (rowAlong(u, dt)) t.ph = 'fish'; return;
+    case 'fish': {
+      u.working = true;
+      u.acc += f.rate * dt;
+      while (u.acc >= 1 && u.carry.n < f.carry) {
+        // take a fish from the richest water tile around the boat
+        let bi = -1, bv = 0;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const x = t.spot.x + dx, y = t.spot.y + dy;
+          if (isWater(map, x, y) && map.fish[idx(x, y)] > bv) { bv = map.fish[idx(x, y)]; bi = idx(x, y); }
+        }
+        u.acc -= 1;
+        if (bi < 0) break;
+        map.fish[bi]--; u.carry.n++;
+      }
+      if (u.carry.n >= f.carry) { t.ph = 'rowback'; u.path = waterPath(map, t.spot.x, t.spot.y, land.wx, land.wy) || []; return; }
+      // spot fished out: move the boat to a better one
+      let left = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (isWater(map, t.spot.x + dx, t.spot.y + dy)) left += map.fish[idx(t.spot.x + dx, t.spot.y + dy)];
+      if (left < 2) {
+        const spot = fishingSpot(state, b, land);
+        if (!spot) { t.ph = 'rowback'; u.path = waterPath(map, t.spot.x, t.spot.y, land.wx, land.wy) || []; return; }
+        u.path = waterPath(map, t.spot.x, t.spot.y, spot.x, spot.y) || []; t.spot = spot; t.ph = 'row';
+      }
+      return;
+    }
+    case 'rowback': if (rowAlong(u, dt)) { u.boat = false; u.x = land.lx + 0.5; u.y = land.ly + 0.5; u.path = null; t.ph = 'home'; } return;
+    case 'home': {
+      const r = approach(state, u, rectOf(b), INTERACT, dt);
+      if (r === 'fail') { u.task = null; return; }
+      if (r !== 'arrived') return;
+      if ((b.out || 0) >= HUT_BUFFER) { t.ph = 'wait'; return; }
+      b.out = (b.out || 0) + u.carry.n; u.carry.n = 0; u.acc = 0;
+      t.ph = 'shore';
+      return;
+    }
+    case 'wait':
+      approach(state, u, rectOf(b), INTERACT, dt);
+      t.waitT = (t.waitT || 0) + dt;
+      if (t.waitT > 4) { t.waitT = 0; t.ph = u.carry.n >= f.carry ? 'home' : 'shore'; }
+      return;
+  }
 }
 
 // Loggers / miners: work resource tiles within the hut's radius, carry the goods to the hut.
