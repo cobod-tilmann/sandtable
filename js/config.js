@@ -50,9 +50,9 @@ export const BUILDINGS = {
   chapel:     { name: 'Chapel',      size: 2, hp: 600, sight: 4, cost: { wood: 120, stone: 80 }, buildTime: 40, armor: 3, service: 10 },
   // gathering hut: its workers (loggers) fell trees within `radius` and bring the wood to the hut
   lumberjack: { name: 'Lumberjack Hut', short: 'Lumber', size: 2, hp: 300, sight: 5, cost: { wood: 60 }, buildTime: 20, armor: 1, workers: 2,
-                prod: { in: {}, out: { wood: 1 }, time: 0 }, gather: { code: 1, res: 'wood', radius: 6, rateMul: 1.5, carry: 15 } },
+                prod: { in: {}, out: { wood: 1 }, time: 0, batch: 15 }, gather: { code: 1, res: 'wood', radius: 6, rateMul: 1.5, carry: 15 } },
   // Mine: digs the deposit it is built against (iron, gold or stone; switchable if it touches several)
-  ironmine:   { name: 'Mine', short: 'Mine', size: 2, hp: 400, sight: 3, cost: { wood: 80, stone: 20 }, buildTime: 25, armor: 2, prod: { in: {}, out: { iron: 1 }, time: 1.5, mine: [5, 2, 3] } },
+  ironmine:   { name: 'Mine', short: 'Mine', size: 2, hp: 400, sight: 3, cost: { wood: 80, stone: 20 }, buildTime: 25, armor: 2, prod: { in: {}, out: { iron: 1 }, time: 1.5, mine: [5, 2, 3], batch: 10 } },
   toolmaker:  { name: 'Toolmaker',   short: 'Tools', size: 2, hp: 400, sight: 3, cost: { wood: 100, stone: 50 }, buildTime: 30, armor: 2, prod: { in: { iron: 2, wood: 1 }, out: { tools: 1 }, time: 15 } },
   // boundary post: claims land next to your territory, nothing else
   marker:     { name: 'Boundary Post', short: 'Post', size: 1, hp: 150, sight: 4, cost: { wood: 20 }, buildTime: 5, armor: 1, nearTerritory: true },
@@ -109,7 +109,7 @@ export const PLAYER_COLORS = ['#2f6fdf', '#d6402f'];
 export const PLAYER_NAMES = ['You', 'Enemy'];
 
 export const RES_ICON = { food: '🍖', wood: '🪵', gold: '🪙', stone: '🪨', wheat: '🌾', flour: '🍚', bread: '🍞', iron: '⛓️', tools: '🛠️', wool: '🐑', cloth: '🧶' };
-export const PROD_BUFFER = 4;      // output units a production building holds before it stops
+export const PROD_BUFFER = 4;      // default cart load (prod.batch overrides); a building stops producing at 2 loads in store
 export const CART_SPEED = 2.2;     // tiles/s
 export const CART_RANGE = 16;      // max distance (tiles) to a Storehouse/Town Center for carts
 export const IN_CAP = 10;          // input store of a production building, per good

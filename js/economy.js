@@ -345,10 +345,14 @@ export function updateProduction(state, dt) {
     // --- cart: deliver output, or fetch a missing input from the storehouse ---
     if (!alive(state, b.cart)) {
       b.cart = null;
-      if (b.out > 0) {
-        const target = deliveryTarget(state, b, good, b.out);
-        if (target) { sendCart(state, b, 'deliver', target, good, b.out); b.out = 0; }
-      } else {
+      // the cart leaves with a full load, or with what there is when the building can't make more
+      const batch = prod.batch || PROD_BUFFER;
+      const stalled = b.status && b.status !== 'working' && b.status !== 'full';
+      if (b.out >= batch || (b.out > 0 && stalled)) {
+        const n = Math.min(b.out, batch);
+        const target = deliveryTarget(state, b, good, n);
+        if (target) { sendCart(state, b, 'deliver', target, good, n); b.out -= n; }
+      } else if (b.out <= 0) {
         const store = nearestStore(state, b);
         const need = store && Object.entries(prod.in).find(([g, v]) => (b.inStock[g] || 0) + ((b.incoming && b.incoming[g]) || 0) < v * 2 && (pl.res[g] || 0) >= 1);
         if (need) sendCart(state, b, 'fetch', store, need[0], Math.min(FETCH_MAX, IN_CAP - (b.inStock[need[0]] || 0)));
@@ -364,7 +368,7 @@ export function updateProduction(state, dt) {
     if (!workerOnSite(state, b)) { b.status = 'noworker'; continue; }
     if (!nearestStore(state, b) && !liveRoutes(state, b).length) { b.status = 'nostore'; continue; }
     if (b.pt == null) {
-      if (b.out >= PROD_BUFFER) { b.status = 'full'; continue; }
+      if (b.out >= 2 * (prod.batch || PROD_BUFFER)) { b.status = 'full'; continue; }
       if (prod.mine && mineTile(state, b, b.dig) < 0) { b.status = 'depleted'; continue; }
       const missing = Object.entries(prod.in).filter(([k, v]) => (b.inStock[k] || 0) < v).map(([k]) => k);
       if (missing.length) { b.status = 'noinput'; b.missing = missing; continue; }
