@@ -1,5 +1,5 @@
 // Entry point: game loop, camera, selection & command handling, save/load, menus.
-import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, BUILD_MENU, TILE_RES, PLAYER_COLORS, HOUSE_TIERS, GOALS, RES_ICON, JOBS } from './config.js';
+import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, BUILD_MENU, TILE_RES, PLAYER_COLORS, HOUSE_TIERS, GOALS, RES_ICON, JOBS, BUILD_GROUPS } from './config.js';
 import { houseInfo, inputsOf, outputOf, supplierCandidates, linkedSuppliers, toggleRoute, routesOf } from './economy.js';
 import { idx } from './map.js';
 import * as S from './sim.js';
@@ -8,7 +8,7 @@ import { createRenderer } from './render.js';
 import { attachInput } from './input.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.2.5';
+const VERSION = 'v0.2.6';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
@@ -37,9 +37,17 @@ function clampCam() {
   const [zmin, zmax] = zoomLimits();
   cam.z = Math.max(zmin, Math.min(zmax, cam.z));
   const maxX = MAP_W * TILE - W / cam.z, maxY = MAP_H * TILE - H / cam.z;
-  const padTop = 60 / cam.z, padBot = 150 / cam.z; // allow scrolling under the HUD
-  cam.x = Math.max(-20 / cam.z, Math.min(maxX + 20 / cam.z, cam.x));
+  // the map edges may be scrolled out from under the HUD: top bar, side buttons, minimap and the
+  // bottom panel (its current height) plus a margin
+  const hud = hudInsets();
+  const padTop = (hud.top + 40) / cam.z, padBot = (hud.bottom + 60) / cam.z;
+  const padL = (hud.left + 40) / cam.z, padR = (hud.right + 40) / cam.z;
+  cam.x = Math.max(-padL, Math.min(maxX + padR, cam.x));
   cam.y = Math.max(-padTop, Math.min(maxY + padBot, cam.y));
+}
+function hudInsets() {
+  const box = id => { const e = document.getElementById(id); return e ? e.getBoundingClientRect() : { height: 0, width: 0 }; };
+  return { top: box('topbar').height, bottom: box('panel').height, left: box('side').width + 8, right: 0 };
 }
 function centerOn(x, y) { const { W, H } = R.size; cam.x = x * TILE - W / 2 / cam.z; cam.y = y * TILE - H / 2 / cam.z + 40 / cam.z; clampCam(); }
 const toWorld = (sx, sy) => [(cam.x + sx / cam.z) / TILE, (cam.y + sy / cam.z) / TILE];
@@ -47,7 +55,7 @@ const toWorld = (sx, sy) => [(cam.x + sx / cam.z) / TILE, (cam.y + sy / cam.z) /
 // ---------- selection helpers ----------
 const selEnts = () => [...sel.selected].map(id => state.byId.get(id)).filter(Boolean);
 const ownUnits = () => selEnts().filter(e => e.kind === 'u' && e.owner === 0);
-function select(ids) { sel.selected = new Set(ids); sel.mode = null; }
+function select(ids) { sel.selected = new Set(ids); sel.mode = null; sel.buildGroup = null; }
 function deselect() { select([]); sel.inspect = null; }
 
 function hitTest(wx, wy) {
@@ -263,16 +271,26 @@ function buildPanel() {
       if (es.length === 1) buttons.push({ icon: '📍', label: 'Workplace', onClick: () => { const p = state.byId.get(first.task.id); if (p) { select([p.id]); centerOn(...S.centerOf(p)); } } });
     }
     if (own) {
-      if (freeVills.length) for (const t of BUILD_MENU) {
-        const def = BUILDINGS[t];
-        buttons.push({ icon: ICON[t], label: def.short || def.name, cost: costText(def.cost), disabled: !S.canAfford(state, 0, def.cost), onClick: () => startPlacing(t) });
+      if (freeVills.length) {
+        const group = BUILD_GROUPS.find(g => g.id === sel.buildGroup);
+        if (group) {
+          buttons.push({ icon: '‹', label: 'Back', cls: 'back', onClick: () => { sel.buildGroup = null; } });
+          for (const t of group.items) {
+            const def = BUILDINGS[t];
+            buttons.push({ icon: ICON[t], label: def.short || def.name, cost: costText(def.cost), disabled: !S.canAfford(state, 0, def.cost), onClick: () => startPlacing(t) });
+          }
+        } else for (const g of BUILD_GROUPS) {
+          // a group is dimmed when nothing in it is affordable
+          const any = g.items.some(t => S.canAfford(state, 0, BUILDINGS[t].cost));
+          buttons.push({ icon: g.icon, label: g.label, cls: 'group', disabled: !any, onClick: () => { sel.buildGroup = g.id; } });
+        }
       }
       if (types.some(t => UNITS[t].military)) buttons.push({ icon: '⚔️', label: 'Attack move', onClick: () => { sel.mode = 'amove'; } });
       if (es.length > assigned.length) buttons.push({ icon: '✋', label: 'Stop', onClick: () => S.cmdStop(state, es.filter(u => !S.jobOf(state, u)).map(e => e.id)) });
     }
     const hp = es.length === 1 ? [first.hp, S.maxHp(first)] : null;
     return ui.setPanel({ icon, title: title2, sub, hp, buttons, close: deselect },
-      `u|${es.map(e => e.id).join(',')}|${sub}|${hp ? Math.ceil(hp[0]) : ''}|${affordSig}`);
+      `u|${sel.buildGroup}|${es.map(e => e.id).join(',')}|${sub}|${hp ? Math.ceil(hp[0]) : ''}|${affordSig}`);
   }
 
   // building

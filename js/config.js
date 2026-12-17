@@ -57,6 +57,14 @@ export const BUILDINGS = {
 
 // Order of the build menu for villagers
 export const BUILD_MENU = ['house', 'farm', 'storehouse', 'lumberjack', 'mill', 'bakery', 'sheepfarm', 'weaver', 'chapel', 'ironmine', 'toolmaker', 'barracks', 'tower', 'towncenter'];
+// Build menu groups (value streams); tapping a group shows its buildings
+export const BUILD_GROUPS = [
+  { id: 'town',  icon: '🏠', label: 'Town',     items: ['house', 'storehouse', 'chapel', 'towncenter'] },
+  { id: 'food',  icon: '🌾', label: 'Food',     items: ['farm', 'mill', 'bakery'] },
+  { id: 'cloth', icon: '🧶', label: 'Cloth',    items: ['sheepfarm', 'weaver'] },
+  { id: 'tools', icon: '🛠️', label: 'Wood & tools', items: ['lumberjack', 'ironmine', 'toolmaker'] },
+  { id: 'army',  icon: '⚔️', label: 'Military', items: ['barracks', 'tower'] },
+];
 
 export const HELP_RADIUS = 8;      // tiles: idle villagers this close to a new foundation come and help
 export const INTERACT = 0.6;       // tiles: how close a villager must be to gather/build/drop off
