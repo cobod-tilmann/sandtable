@@ -190,7 +190,7 @@ export function canPlace(state, type, tx, ty, owner, opts = {}) { return !placeP
 export function placeProblem(state, type, tx, ty, owner, opts = {}) {
   if (!canPlaceTiles(state, type, tx, ty, opts)) return 'blocked';
   const mine = BUILDINGS[type].prod && BUILDINGS[type].prod.mine;
-  if (mine && !touchesRes(state, tx, ty, BUILDINGS[type].size, mine)) return 'nodeposit';
+  if (mine && !mine.some(code => touchesRes(state, tx, ty, BUILDINGS[type].size, code))) return 'nodeposit';
   const gather = BUILDINGS[type].gather;
   if (gather && !resourceInRadius(state, { tx, ty, size: BUILDINGS[type].size }, gather.code, gather.radius)) return 'notrees';
   if (!inTerritory(state, type, tx, ty, owner)) return 'territory';
@@ -222,7 +222,7 @@ function canPlaceTiles(state, type, tx, ty, { gap = 0, needExplored = false } = 
 export function cmdPlaceBuilding(state, owner, type, tx, ty, builderIds, { queue = false } = {}) {
   const def = BUILDINGS[type];
   const problem = placeProblem(state, type, tx, ty, owner, { needExplored: owner === 0 });
-  if (problem) return { ok: false, reason: problem === 'territory' ? 'Outside your territory' : problem === 'nodeposit' ? 'Must touch an iron deposit' : problem === 'notrees' ? 'No trees within 6 tiles' : 'Cannot build there' };
+  if (problem) return { ok: false, reason: problem === 'territory' ? 'Outside your territory' : problem === 'nodeposit' ? 'A Mine must touch an iron, gold or stone deposit' : problem === 'notrees' ? 'No trees within 6 tiles' : 'Cannot build there' };
   if (!canAfford(state, owner, def.cost)) return { ok: false, reason: 'Not enough ' + missing(state, owner, def.cost).join(' & ') };
   pay(state, owner, def.cost);
   const b = addBuilding(state, type, owner, tx, ty, false);

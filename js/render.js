@@ -2,7 +2,7 @@
 import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, R, PLAYER_COLORS, HOUSE_TIERS, RES_ICON } from './config.js';
 import { idx } from './map.js';
 import { isVisibleTo0, maxHp, centerOf, jobOf } from './sim.js';
-import { houseInfo, supplierCandidates, linkedSuppliers, routesOf } from './economy.js';
+import { houseInfo, supplierCandidates, linkedSuppliers, routesOf, outputOf } from './economy.js';
 
 const hash = (x, y, k = 0) => { let h = (x * 374761393 + y * 668265263 + k * 2147483647) | 0; h = (h ^ (h >>> 13)) * 1274126177; return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
 
@@ -623,7 +623,7 @@ function drawBuilding(c, b, now) {
       c.fillStyle = '#1e1814'; c.beginPath(); c.arc(x + s / 2, y + s - 8, 10, Math.PI, 0); c.fill(); c.fillRect(x + s / 2 - 10, y + s - 8, 20, 4); // shaft
       c.strokeStyle = '#8a5a2b'; c.lineWidth = 3; c.beginPath(); c.moveTo(x + s / 2 - 11, y + s - 4); c.lineTo(x + s / 2 - 11, y + s - 18); c.lineTo(x + s / 2 + 11, y + s - 18); c.lineTo(x + s / 2 + 11, y + s - 4); c.stroke();
       c.fillStyle = shade(col, 0.85); c.fillRect(x + 4, y + 4, 10, 6);
-      c.fillStyle = '#7a4f40'; for (let k = 0; k < 3; k++) circle(c, x + s - 12 + k * 3, y + s - 6 - (k % 2) * 2, 2.5); // ore pile
+      c.fillStyle = { iron: '#7a4f40', gold: '#e9c13c', stone: '#a4a4a8' }[outputOf(b)] || '#7a4f40'; for (let k = 0; k < 3; k++) circle(c, x + s - 12 + k * 3, y + s - 6 - (k % 2) * 2, 2.5); // ore pile
       break;
     }
     case 'toolmaker': {
@@ -683,7 +683,7 @@ function drawBuilding(c, b, now) {
     }
   }
   // small sign with what the building makes
-  const sign = SIGN[b.type];
+  const sign = b.type === 'ironmine' ? RES_ICON[outputOf(b)] : SIGN[b.type];
   if (sign && b.done) {
     const sx = x + s - 9, sy = y + s * 0.42;
     c.fillStyle = '#f3e6c4'; c.strokeStyle = '#5a4026'; c.lineWidth = 1.2;

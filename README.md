@@ -24,7 +24,7 @@ After the first launch it runs fully offline.
 
 - **Territory**: most buildings must stand inside your dashed border. Every finished building claims land around it (Town Center 10 + 1 per 13 residents up to +8, Storehouse 7, Chapel 5, Boundary Post 5, Tower 4, houses 3/4/5 by tier, others 3, fields 2). A Boundary Post (20 wood) can be placed next to your border. Town Centers, Storehouses and Watch Towers can be built anywhere explored.
 - **Residents** move into houses while their needs are met and pay taxes (gold). Huts (4, food) → Citizen houses (8, + bread) → Townhouses (12, + cloth + chapel). No food → residents leave.
-- **Production chains**: fields grow food or wheat; Mill (wheat → flour), Bakery (flour → bread), Iron Mine (touching an iron deposit), Toolmaker (iron + wood → tools). One worker each. Men-at-Arms and Crossbowmen need tools.
+- **Production chains**: fields grow food or wheat; Mill (wheat → flour), Bakery (flour → bread), Mine (touching an iron, gold or stone deposit; switch in its panel if it touches several; ~1.6× faster than hand mining, iron only from mines), Toolmaker (iron + wood → tools). One worker each. Men-at-Arms and Crossbowmen need tools.
 - **Supply routes**: suppliers deliver to linked buildings (field → mill → bakery, sheep farm → weaver, iron mine / lumberjack → toolmaker), linked automatically within 12 tiles and editable via 🔗 Routes. A supplier with several receivers takes turns; a load that finds its receiver full (input store 10) goes on to the storehouse. Carts fetch missing inputs from the storehouse.
 - **Lumberjack Hut**: two villagers become loggers (1.5× faster, carry 15) felling trees within 6 tiles.
 - **Watchmen & patrol corridors**: Watchmen (Barracks) patrol between two Watch Towers up to 20 tiles apart; while they do, a corridor 4 tiles either side of the route is your territory. It lapses 30 s after the last watchman leaves; buildings keep their own land.
@@ -59,6 +59,6 @@ Note: on iPhone the Home Screen app and Safari have separate storage, and removi
 ## Development
 
 Serve the folder locally (`python3 -m http.server`) and open `http://localhost:8000`.
-Headless AI-vs-AI smoke test: `node tools/headless.js [seed] [minutes]`. Unit crowding test: `node tools/crowd.js`. Farm/resow test: `node tools/farm.js`. Friendly AI + farm handover test: `node tools/peace.js`. Construction test: `node tools/build.js`. AI repair test: `node tools/airepair.js`. Town economy test: `node tools/town.js`. Production chain test: `node tools/chain.js`. Lumberjack + round-robin test: `node tools/logger.js`. Patrol corridor test: `node tools/patrol.js`.
+Headless AI-vs-AI smoke test: `node tools/headless.js [seed] [minutes]`. Unit crowding test: `node tools/crowd.js`. Farm/resow test: `node tools/farm.js`. Friendly AI + farm handover test: `node tools/peace.js`. Construction test: `node tools/build.js`. AI repair test: `node tools/airepair.js`. Town economy test: `node tools/town.js`. Production chain test: `node tools/chain.js`. Lumberjack + round-robin test: `node tools/logger.js`. Patrol corridor test: `node tools/patrol.js`. Mine test: `node tools/mine.js`.
 
 **When you deploy changes, bump `CACHE` in `sw.js`** (and `VERSION` in `js/main.js`). Installed copies check for a new version on start and whenever they come back to the foreground, then save and reload by themselves.

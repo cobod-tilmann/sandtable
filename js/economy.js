@@ -203,8 +203,19 @@ const alive = (state, id) => { const e = id && state.byId.get(id); return e && !
 
 export const inputsOf = type => Object.keys((BUILDINGS[type] && BUILDINGS[type].prod && BUILDINGS[type].prod.in) || {});
 // the good a building supplies to others (fields: their crop, if it is an input somewhere)
+export const DIG_GOOD = { 5: 'iron', 2: 'gold', 3: 'stone' };
+// deposit kinds (codes) touching a mine footprint, in the mine's preference order
+export function touchingDeposits(state, b) {
+  const kinds = BUILDINGS[b.type].prod.mine;
+  return kinds.filter(code => mineTile(state, b, code) >= 0);
+}
+export function digCode(state, b) {
+  if (b.dig == null) b.dig = touchingDeposits(state, b)[0] ?? BUILDINGS[b.type].prod.mine[0];
+  return b.dig;
+}
 export function outputOf(b) {
   if (b.type === 'farm') return b.crop === 'wheat' ? 'wheat' : null;
+  if (BUILDINGS[b.type].prod && BUILDINGS[b.type].prod.mine) return DIG_GOOD[b.dig ?? BUILDINGS[b.type].prod.mine[0]];
   const p = BUILDINGS[b.type].prod;
   return p ? Object.keys(p.out)[0] : null;
 }
@@ -232,6 +243,14 @@ export function toggleRoute(state, supplierId, consumerId) {
   if (r.includes(c.id)) { s.routes = r.filter(id => id !== c.id); return false; }
   if (s.type === 'farm' && s.crop !== 'wheat') s.crop = 'wheat'; // linking a field to a mill makes it grow wheat
   s.routes = [...liveRoutes(state, s), c.id]; return true;
+}
+
+// Switch a mine to another deposit kind it touches; its routes are rebuilt for the new good.
+export function setDig(state, b, code) {
+  if (!touchingDeposits(state, b).includes(code)) return false;
+  b.dig = code; b.routes = []; b.pt = null;
+  autoLink(state, b);
+  return true;
 }
 
 // Called when a building is finished or a field switches to wheat.
@@ -321,7 +340,8 @@ export function updateProduction(state, dt) {
     if (b.out == null) { b.out = 0; b.pt = null; }
     b.inStock = b.inStock || {};
     const pl = state.players[b.owner];
-    const good = Object.keys(prod.out)[0];
+    if (prod.mine) digCode(state, b);
+    const good = outputOf(b);
     // --- cart: deliver output, or fetch a missing input from the storehouse ---
     if (!alive(state, b.cart)) {
       b.cart = null;
@@ -345,7 +365,7 @@ export function updateProduction(state, dt) {
     if (!nearestStore(state, b) && !liveRoutes(state, b).length) { b.status = 'nostore'; continue; }
     if (b.pt == null) {
       if (b.out >= PROD_BUFFER) { b.status = 'full'; continue; }
-      if (prod.mine && mineTile(state, b, prod.mine) < 0) { b.status = 'depleted'; continue; }
+      if (prod.mine && mineTile(state, b, b.dig) < 0) { b.status = 'depleted'; continue; }
       const missing = Object.entries(prod.in).filter(([k, v]) => (b.inStock[k] || 0) < v).map(([k]) => k);
       if (missing.length) { b.status = 'noinput'; b.missing = missing; continue; }
       for (const [k, v] of Object.entries(prod.in)) b.inStock[k] -= v;
@@ -356,12 +376,12 @@ export function updateProduction(state, dt) {
     if (b.pt >= 1) {
       b.pt = null;
       if (prod.mine) {
-        const i = mineTile(state, b, prod.mine);
+        const i = mineTile(state, b, b.dig);
         if (i < 0) continue;
         state.map.amt[i]--;
         if (state.map.amt[i] <= 0) { state.map.res[i] = 0; state.map.amt[i] = 0; state.dirtyTiles.push(i); }
       }
-      for (const v of Object.values(prod.out)) b.out += v;
+      b.out += prod.mine ? 1 : Object.values(prod.out).reduce((a, v) => a + v, 0);
     }
   }
   // --- carts ---
