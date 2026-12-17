@@ -245,11 +245,15 @@ export function digCode(state, b) {
 }
 export function outputOf(b) {
   if (b.type === 'farm') return b.crop === 'wheat' ? 'wheat' : null;
-  if (b.type === 'sheepfarm') return b.raise === 'sheep' ? 'sheep' : 'wool';
   const gather = BUILDINGS[b.type].gather;
   if (gather) return DIG_GOOD[b.dig ?? gather.codes[0]];
   const p = BUILDINGS[b.type].prod;
   return p ? Object.keys(p.out)[0] : null;
+}
+// every good a building ships: its main output plus a side product (sheep farm: old sheep)
+export function outputsOf(b) {
+  const main = outputOf(b), side = BUILDINGS[b.type].prod && BUILDINGS[b.type].prod.side;
+  return [main, side && side.good].filter(Boolean);
 }
 const consumesSomething = type => inputsOf(type).length > 0;
 
@@ -257,7 +261,7 @@ const consumesSomething = type => inputsOf(type).length > 0;
 export function supplierCandidates(state, consumer) {
   const ins = inputsOf(consumer.type);
   return state.ents.filter(e => e.kind === 'b' && e.owner === consumer.owner && e.done && !e.dead && e !== consumer
-    && (e.type === 'farm' ? ins.includes('wheat') : ins.includes(outputOf(e))) && dist(e, consumer) <= ROUTE_RANGE);
+    && (e.type === 'farm' ? ins.includes('wheat') : outputsOf(e).some(g => ins.includes(g))) && dist(e, consumer) <= ROUTE_RANGE);
 }
 // A supplier's receivers (ids). Older saves stored a single b.deliverTo.
 export function routesOf(b) {
@@ -287,29 +291,31 @@ export function setDig(state, b, code) {
   return true;
 }
 
-// Sheep farm: raise for wool (weaver) or for slaughter (butcher); routes are rebuilt for the new good.
-export function setRaise(state, b, mode) {
-  b.raise = mode; b.routes = []; b.out = 0; b.pt = null;
-  autoLink(state, b);
-}
 
 // Called when a building is finished or a field switches to wheat.
 export function autoLink(state, b) {
   if (!b || b.dead || !b.done) return;
-  const good = outputOf(b);
-  if (good && !liveRoutes(state, b).length) {
-    // supplier: deliver to the nearest consumer of this good in range
+  for (const good of outputsOf(b)) {
+    // supplier: deliver each good it ships to the nearest consumer of that good in range
+    if (liveRoutes(state, b).some(id => inputsOf(state.byId.get(id).type).includes(good))) continue;
     let best = null, bd = Infinity;
     for (const e of state.ents) {
       if (e.kind !== 'b' || e.owner !== b.owner || !e.done || e.dead || !inputsOf(e.type).includes(good)) continue;
       const d = dist(e, b);
       if (d <= ROUTE_RANGE && d < bd) { bd = d; best = e; }
     }
-    if (best) b.routes = [best.id];
+    if (best) b.routes = [...liveRoutes(state, b), best.id];
   }
   if (consumesSomething(b.type)) {
     // consumer: take unlinked suppliers in range
-    for (const s of supplierCandidates(state, b)) if (!liveRoutes(state, s).length && (s.type !== 'farm' || s.crop === 'wheat')) s.routes = [b.id];
+    const ins = inputsOf(b.type);
+    for (const s of supplierCandidates(state, b)) {
+      if (s.type === 'farm' && s.crop !== 'wheat') continue;
+      // only if the supplier has no receiver yet for the good(s) this building takes
+      const goods = outputsOf(s).filter(g => ins.includes(g));
+      if (goods.some(g => liveRoutes(state, s).some(id => inputsOf(state.byId.get(id).type).includes(g)))) continue;
+      s.routes = [...liveRoutes(state, s), b.id];
+    }
   }
 }
 
@@ -424,7 +430,12 @@ export function updateProduction(state, dt) {
       // the cart leaves with a full load, or with what there is when the building can't make more
       const batch = prod.batch || PROD_BUFFER;
       const stalled = b.status && b.status !== 'working' && b.status !== 'full';
-      if (b.out >= batch || (b.out > 0 && stalled)) {
+      const side = prod.side, sn = side && b.side ? b.side[side.good] || 0 : 0;
+      if (side && (sn >= side.batch || (sn > 0 && stalled))) {
+        const n = Math.min(sn, side.batch);
+        const target = deliveryTarget(state, b, side.good, n);
+        if (target) { sendCart(state, b, 'deliver', target, side.good, n); b.side[side.good] -= n; }
+      } else if (b.out >= batch || (b.out > 0 && stalled)) {
         const n = Math.min(b.out, batch);
         const target = deliveryTarget(state, b, good, n);
         if (target) { sendCart(state, b, 'deliver', target, good, n); b.out -= n; }
@@ -465,6 +476,10 @@ export function updateProduction(state, dt) {
     if (b.pt >= 1) {
       b.pt = null;
       b.out += Object.values(prod.out).reduce((a, v) => a + v, 0);
+      if (prod.side) {
+        b.cycles = (b.cycles || 0) + 1;
+        if (b.cycles % prod.side.every === 0) { b.side = b.side || {}; b.side[prod.side.good] = (b.side[prod.side.good] || 0) + prod.side.n; }
+      }
     }
   }
   // --- carts ---

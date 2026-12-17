@@ -1,6 +1,6 @@
 // Fishery, butcher, protein need and territory hole test.
 import { newGame, update, addBuilding, spawnUnit, cmdWork, canPlace, placeProblem } from '../js/sim.js';
-import { setRaise, routesOf, computeTerritory, FISH_MAX } from '../js/economy.js';
+import { routesOf, computeTerritory, FISH_MAX } from '../js/economy.js';
 const run = (s, sec, f) => { for (let t = 0; t < sec; t += 0.05) { update(s, 0.05); if (f) f(t); } };
 // --- fishery on the first lake found ---
 {
@@ -27,13 +27,13 @@ const run = (s, sec, f) => { for (let t = 0; t < sec; t += 0.05) { update(s, 0.0
   const sp = (type, near) => { for (let r = 1; r < 14; r++) for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) if (canPlace(s, type, near[0] + dx, near[1] + dy, 0, { gap: 1 })) return [near[0] + dx, near[1] + dy]; };
   const sheep = addBuilding(s, 'sheepfarm', 0, ...sp('sheepfarm', [tc.tx + 4, tc.ty - 5]), true);
   const butcher = addBuilding(s, 'butcher', 0, ...sp('butcher', [tc.tx + 6, tc.ty - 5]), true);
-  console.log('sheep farm default delivers to butcher?', routesOf(sheep).includes(butcher.id), '(raises wool)');
-  setRaise(s, sheep, 'sheep');
-  console.log('after switching to sheep: linked to butcher', routesOf(sheep).includes(butcher.id));
+  const weaver = addBuilding(s, 'weaver', 0, ...sp('weaver', [tc.tx + 2, tc.ty - 8]), true);
+  console.log('sheep farm linked to butcher', routesOf(sheep).includes(butcher.id), '| to weaver', routesOf(sheep).includes(weaver.id));
   const [a, b] = [0, 1].map(k => spawnUnit(s, 'villager', 0, tc.tx + 4.5 + k * 0.3, tc.ty - 1));
-  cmdWork(s, [a.id], sheep.id); cmdWork(s, [b.id], butcher.id);
-  run(s, 150);
-  console.log(`butcher 2.5 min: meat ${s.players[0].res.meat | 0}, butcher store sheep ${butcher.inStock.sheep | 0}`);
+  const c = spawnUnit(s, 'villager', 0, tc.tx + 5, tc.ty - 1);
+  cmdWork(s, [a.id], sheep.id); cmdWork(s, [b.id], butcher.id); cmdWork(s, [c.id], weaver.id);
+  run(s, 300);
+  console.log(`5 min, one sheep farm: meat ${s.players[0].res.meat | 0}, cloth ${s.players[0].res.cloth | 0}, wool in stock ${s.players[0].res.wool | 0}, sheep at butcher ${butcher.inStock.sheep | 0}, wool at weaver ${(weaver.inStock || {}).wool | 0}`);
   // citizens need protein
   const h = addBuilding(s, 'house', 0, ...sp('house', [tc.tx - 4, tc.ty - 4]), true); h.tier = 1; h.residents = 8;
   b.task = null; a.task = null; run(s, 15); s.players[0].res.bread = 50; s.players[0].res.food = 500; s.players[0].res.meat = 0; s.players[0].res.fish = 0;

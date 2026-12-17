@@ -45,9 +45,9 @@ export const BUILDINGS = {
   // production: one worker (villager); takes inputs from stock, a cart brings the output to the nearest Storehouse/Town Center
   mill:       { name: 'Mill',        size: 2, hp: 400, sight: 3, cost: { wood: 100, stone: 20 }, buildTime: 25, armor: 2, prod: { in: { wheat: 2 }, out: { flour: 1 }, time: 10 } },
   bakery:     { name: 'Bakery',      size: 2, hp: 400, sight: 3, cost: { wood: 80, stone: 30 },  buildTime: 25, armor: 2, prod: { in: { flour: 1 }, out: { bread: 2 }, time: 10 } },
-  // sheep farm raises sheep for wool (weaver) or for slaughter (butcher) – switch in its panel
-  sheepfarm:  { name: 'Sheep Farm',  short: 'Sheep', size: 2, hp: 300, sight: 3, cost: { wood: 80 }, buildTime: 20, armor: 1, prod: { in: {}, out: { wool: 1 }, time: 12, alt: { sheep: 1 } } },
-  butcher:    { name: 'Butcher',     size: 2, hp: 400, sight: 3, cost: { wood: 80, stone: 20 }, buildTime: 25, armor: 2, prod: { in: { sheep: 1 }, out: { meat: 3 }, time: 12 } },
+  // sheep farm: wool, and every 3rd batch an old sheep for the butcher (side product)
+  sheepfarm:  { name: 'Sheep Farm',  short: 'Sheep', size: 2, hp: 300, sight: 3, cost: { wood: 80 }, buildTime: 20, armor: 1, prod: { in: {}, out: { wool: 1 }, time: 12, side: { good: 'sheep', n: 1, every: 3, batch: 2 } } },
+  butcher:    { name: 'Butcher',     size: 2, hp: 400, sight: 3, cost: { wood: 80, stone: 20 }, buildTime: 25, armor: 2, prod: { in: { sheep: 1 }, out: { meat: 4 }, time: 12 } },
   // fishery: its fisher rows out onto water within `radius`; fished spots recover slowly
   fishery:    { name: 'Fishery',     size: 2, hp: 300, sight: 5, cost: { wood: 70 }, buildTime: 20, armor: 1, prod: { in: {}, out: { fish: 1 }, time: 0, batch: 10 }, fish: { radius: 7, rate: 0.5, carry: 10 } },
   weaver:     { name: 'Weaver',      size: 2, hp: 400, sight: 3, cost: { wood: 100, stone: 30 }, buildTime: 25, armor: 2, prod: { in: { wool: 2 }, out: { cloth: 1 }, time: 12 } },
@@ -119,7 +119,7 @@ export const GOALS = [
 export const PLAYER_COLORS = ['#2f6fdf', '#d6402f'];
 export const PLAYER_NAMES = ['You', 'Enemy'];
 
-export const RES_ICON = { food: '🍖', wood: '🪵', gold: '🪙', stone: '🪨', wheat: '🌾', flour: '🍚', bread: '🍞', iron: '⛓️', tools: '🛠️', wool: '🐑', cloth: '🧶', sheep: '🐏', meat: '🥩', fish: '🐟', protein: '🐟' };
+export const RES_ICON = { food: '🍖', wood: '🪵', gold: '🪙', stone: '🪨', wheat: '🌾', flour: '🍚', bread: '🍞', iron: '⛓️', tools: '🛠️', wool: '🧶', cloth: '👕', sheep: '🐏', meat: '🥩', fish: '🐟', protein: '🐟' };
 export const PROD_BUFFER = 4;      // default cart load (prod.batch overrides); a building stops producing at 2 loads in store
 export const CART_SPEED = 2.2;     // tiles/s
 export const CART_RANGE = 16;      // max distance (tiles) to a Storehouse/Town Center for carts

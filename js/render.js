@@ -327,7 +327,7 @@ export function createRenderer(canvas, mini) {
   return { resize, draw, drawMinimap, rebuildTerrain, get size() { return { W, H }; } };
 }
 
-const NEED_ICON = { food: '🍖', bread: '🍞', protein: '🐟', cloth: '🧶', chapel: '⛪', wood: '🪵', tools: '🛠️' };
+const NEED_ICON = { food: '🍖', bread: '🍞', protein: '🐟', cloth: '👕', chapel: '⛪', wood: '🪵', tools: '🛠️' };
 function houseBubble(state, b) {
   const miss = houseInfo(state, b).needs.find(n => !n.ok);
   if (miss) return NEED_ICON[miss.need];

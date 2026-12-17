@@ -73,6 +73,8 @@ export function deserialize(json) {
     d.byId.set(e.id, e);
     if (e.kind === 'b') markFootprint(d, e, true);
   }
+  // v0.2.24: sheep farms no longer switch between wool and sheep – relink old 'butcher' farms to a weaver too
+  for (const e of d.ents) if (e.type === 'sheepfarm' && e.raise !== undefined) { delete e.raise; autoLink(d, e); }
   recountPop(d);
   updateFog(d);
   return d;

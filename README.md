@@ -31,7 +31,7 @@ After the first launch it runs fully offline.
 - **Jobs**: villagers assigned to a field or building are locked (🔒) until released (🔓) and wear their job's clothes.
 - **Demolish**: building panel → 🔨 Demolish, tap again to confirm. A finished building stops working and a free villager takes it down (half its build time, more villagers are faster); refund half its cost plus stored goods when it's gone. Unfinished foundations are cancelled at once with a full refund. Your last Town Center can't be demolished.
 - **Roads**: units and carts are 30% slower on open ground; roads (2 stone per tile, tap start and end; a free villager paves them, ~1.2 s per tile) give full speed, and units and carts follow them, also around bends. Ground that is walked a lot wears into a visible dirt path that grows back when unused (cosmetic). The AI paves its busiest paths.
-- **Fish & meat**: Citizens and Patricians need fish or meat. Fishery at the shore: the fisher rows out by boat, fishes a spot down and moves on; fished water recovers slowly. Sheep Farm switched to "for butcher" → Butcher → meat.
+- **Fish & meat**: Citizens and Patricians need fish or meat. Fishery at the shore: the fisher rows out by boat, fishes a spot down and moves on; fished water recovers slowly. every 3rd batch a Sheep Farm also gives an old sheep (🐏) → Butcher → 4 meat; the farm keeps making wool.
 - **Territory holes**: small unclaimed pockets enclosed by one player's land are absorbed.
 - **Townhouses**: Sheep Farm (wool) → Weaver (cloth); a Chapel serves houses within 10 tiles. Citizen houses become Townhouses with cloth, a chapel nearby, 40 wood and 2 tools.
 - **New game**: enemy Friendly/Aggressive and goal Conquest / 100 residents / 200 residents.

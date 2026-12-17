@@ -1,6 +1,6 @@
 // Entry point: game loop, camera, selection & command handling, save/load, menus.
 import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, BUILD_MENU, TILE_RES, PLAYER_COLORS, HOUSE_TIERS, GOALS, RES_ICON, JOBS, BUILD_GROUPS } from './config.js';
-import { houseInfo, inputsOf, outputOf, supplierCandidates, linkedSuppliers, toggleRoute, routesOf, corridorsOf, depositsInRadius, setDig, DIG_GOOD, setRaise } from './economy.js';
+import { houseInfo, inputsOf, outputOf, supplierCandidates, linkedSuppliers, toggleRoute, routesOf, corridorsOf, depositsInRadius, setDig, DIG_GOOD } from './economy.js';
 import { idx } from './map.js';
 import * as S from './sim.js';
 import { aiUpdate } from './ai.js';
@@ -9,12 +9,12 @@ import { attachInput } from './input.js';
 import { planRoad, buildRoad, removeRoad, roadCost, roadProblem, pendingRoad, cancelRoadJob } from './roads.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.2.23';
+const VERSION = 'v0.2.24';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { watchman: '💂', villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', marker: '🚩', fishery: '🎣', butcher: '🔪', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
 const JOB_ICON = { Fisher: '🎣', Butcher: '🔪', Watchman: '💂',  Farmer: '🧑‍🌾', Logger: '🪓', Miner: '⛏️', Miller: '🌀', Baker: '🧑‍🍳', Smith: '🔨', Shepherd: '🐑', Weaver: '🧵' };
-const NEED_ICON = { food: '🍖', bread: '🍞', protein: '🐟', cloth: '🧶', chapel: '⛪', wood: '🪵', tools: '🛠️', full: '' };
+const NEED_ICON = { food: '🍖', bread: '🍞', protein: '🐟', cloth: '👕', chapel: '⛪', wood: '🪵', tools: '🛠️', full: '' };
 const RES_NAME = { 1: 'Trees', 2: 'Gold mine', 3: 'Stone', 4: 'Berry bush', 5: 'Iron deposit' };
 
 const canvas = document.getElementById('game');
@@ -361,10 +361,6 @@ function buildPanel() {
   else if (own && b.type === 'tower' && b.done) { const n = corridorsOf(state, b.id).length; sub = n ? `💂 ${n} patrol route${n > 1 ? 's' : ''} from here` : 'No patrols – select Watchmen and tap 🔁 Patrol'; }
   else if (own && def.pop) sub = `+${def.pop} population`;
   else if (own && def.dropoff) sub = 'Villagers drop off resources here';
-  if (own && b.done && b.type === 'sheepfarm') {
-    const sheep = b.raise === 'sheep';
-    buttons.push({ icon: sheep ? '🐏' : '🐑', label: sheep ? 'For: butcher' : 'For: wool', cls: 'on', onClick: () => { setRaise(state, b, sheep ? 'wool' : 'sheep'); ui.toast(sheep ? '🐑 Raising sheep for wool (weaver)' : '🐏 Raising sheep for the butcher (meat)'); } });
-  }
   if (own && b.done && b.type === 'farm') {
     const farmer = S.activeFarmer(state, b);
     if (farmer) buttons.push({ icon: '🔓', label: 'Release', onClick: () => { S.cmdStop(state, [farmer.id]); ui.toast('🔓 Farmer released'); } });
@@ -376,7 +372,8 @@ function buildPanel() {
   }
   if (own && b.done && def.prod) {
     const outText = def.gather ? '1' + RES_ICON[outputOf(b)] : Object.entries(def.prod.out).map(([k, v]) => v + RES_ICON[k]).join('');
-    const recipe = `${Object.entries(def.prod.in).map(([k, v]) => v + RES_ICON[k]).join(' + ')} → ${outText} every ${def.prod.time}s`;
+    const sideText = def.prod.side ? `, and every ${def.prod.side.every === 3 ? '3rd' : def.prod.side.every + 'th'} time ${def.prod.side.n}${RES_ICON[def.prod.side.good]} (old sheep for the Butcher)` : '';
+    const recipe = `${Object.entries(def.prod.in).map(([k, v]) => v + RES_ICON[k]).join(' + ')} → ${outText} every ${def.prod.time}s${sideText}`;
     if (def.gather && def.gather.codes.length > 1) {
       title = `Mine (${outputOf(b)})`;
       const kinds = depositsInRadius(state, b);
@@ -447,7 +444,7 @@ function buildPanel() {
       } });
   }
   return ui.setPanel({ icon: ICON[b.type], title, sub, hp: [b.hp, def.hp], buttons, queue, note, close: deselect },
-    `b|${sel.demolish === b.id && performance.now() < sel.demolishUntil}|${b.demolishing}|${b.id}|${b.dig}|${b.raise}|${b.resow}|${b.crop}|${routesOf(b).join(',')}|${S.activeWorkers(state, b).length}|${S.activeFarmer(state, b) ? 1 : 0}|${sub}|${note}|${Math.ceil(b.hp)}|${b.queue.map(q => q.type + Math.floor(q.t / UNITS[q.type].time * 20)).join(',')}|${affordSig}`);
+    `b|${sel.demolish === b.id && performance.now() < sel.demolishUntil}|${b.demolishing}|${b.id}|${b.dig}|${b.side ? JSON.stringify(b.side) : ''}|${b.resow}|${b.crop}|${routesOf(b).join(',')}|${S.activeWorkers(state, b).length}|${S.activeFarmer(state, b) ? 1 : 0}|${sub}|${note}|${Math.ceil(b.hp)}|${b.queue.map(q => q.type + Math.floor(q.t / UNITS[q.type].time * 20)).join(',')}|${affordSig}`);
 }
 
 // Men-at-Arms, Watchmen, Crossbowmen, Villagers ...
@@ -661,8 +658,8 @@ const HELP = `
 <li>A <b>Mine</b> (two miners) digs iron, gold or stone within 5 tiles (switch in its panel if several are in reach) – 1.6× faster than villagers. Iron only comes from mines; gold and stone can also be mined by hand. Men-at-Arms and Crossbowmen need 🛠️ tools.</li>
 <li><b>Demolish</b> 🔨 (in a building's panel, tap twice): a finished building stops working and a free villager takes it down (half its build time; send more villagers to go faster). You get half its cost back plus the goods stored in it. An unfinished foundation is cancelled at once with a full refund.</li>
 <li><b>Roads</b> 🛤️ (Town Center or the build menu): tap a start and an end tile, then ✓. A free villager paves the tiles (about a second each). Units and carts are 30% slower on open ground and full speed on roads, and they prefer roads. 2 stone per tile. Well-walked ground wears into a dirt path that shows where your people go.</li>
-<li><b>Fish or meat</b> 🐟🥩: Citizens and Patricians need it. A Fishery at a lake sends its fisher out by boat (fished spots recover slowly); a Sheep Farm switched to "For: butcher" supplies a Butcher, which makes meat.</li>
-<li><b>Townhouses</b>: Citizen houses upgrade when you have 🧶 cloth (Sheep Farm → Weaver), a ⛪ Chapel within 10 tiles, plus 40 wood and 2 tools. Patricians pay the most taxes.</li>
+<li><b>Fish or meat</b> 🐟🥩: Citizens and Patricians need it. A Fishery at a lake sends its fisher out by boat (fished spots recover slowly); every 3rd batch a Sheep Farm also sends an old sheep to a Butcher, which makes meat.</li>
+<li><b>Townhouses</b>: Citizen houses upgrade when you have 👕 cloth (Sheep Farm → Weaver), a ⛪ Chapel within 10 tiles, plus 40 wood and 2 tools. Patricians pay the most taxes.</li>
 <li>💤 jumps to idle villagers, ⚔️ selects your army, 🏰 your Town Center.</li>
 <li>Each field holds one farmer; extra villagers sent to a field take the nearest free one.</li>
 <li>Enemy ☮️ Friendly: nobody attacks automatically until you hurt the enemy, and its army stays at most 25% bigger than yours (minimum 3). ⚔️ Aggressive: the enemy attacks after a few minutes. Switch any time in the menu. Destroy its Town Center and villagers to win.</li>
