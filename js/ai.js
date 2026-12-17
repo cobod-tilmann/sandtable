@@ -221,7 +221,16 @@ function assignFood(state, p, v, base, bs, res) {
 
 function build(state, p, type, near, vills, minR, gap = 1) {
   let spot = findSpot(state, p, type, near, gap, minR);
-  if (!spot && type !== 'storehouse') {
+  if (!spot && type !== 'storehouse' && type !== 'marker' && canAfford(state, p, BUILDINGS.marker.cost)) {
+    // territory is full: push the border out with a boundary post towards the middle of the map
+    const posts = state.ents.filter(e => e.type === 'marker' && e.owner === p && !e.dead).length;
+    if (posts < 8) {
+      const dir = p === 0 ? [1, -1] : [-1, 1], k = 9 + (posts % 4) * 2, side = posts % 2;
+      const pspot = findSpot(state, p, 'marker', [near[0] + dir[0] * k * (side ? 1 : 0.4), near[1] + dir[1] * k * (side ? 0.4 : 1)], 0, 0);
+      if (pspot) { type = 'marker'; spot = pspot; }
+    }
+  }
+  if (!spot && type !== 'storehouse' && type !== 'marker') {
     // territory is full: expand with a Storehouse towards the middle of the map, then try again later
     const stores = state.ents.filter(e => e.type === 'storehouse' && e.owner === p && !e.dead).length;
     if (stores >= 4 || !canAfford(state, p, BUILDINGS.storehouse.cost)) return;

@@ -22,7 +22,7 @@ After the first launch it runs fully offline.
 
 ## Town economy (v0.2)
 
-- **Territory**: most buildings must stand inside your dashed border. Every finished building claims land around it (Town Center 10, Storehouse 7, Chapel 5, Tower 4, others 3, fields 2). Town Centers, Storehouses and Watch Towers can be built anywhere explored.
+- **Territory**: most buildings must stand inside your dashed border. Every finished building claims land around it (Town Center 10 + 1 per 13 residents up to +8, Storehouse 7, Chapel 5, Boundary Post 5, Tower 4, houses 3/4/5 by tier, others 3, fields 2). A Boundary Post (20 wood) can be placed next to your border. Town Centers, Storehouses and Watch Towers can be built anywhere explored.
 - **Residents** move into houses while their needs are met and pay taxes (gold). Huts (4, food) → Citizen houses (8, + bread) → Townhouses (12, + cloth + chapel). No food → residents leave.
 - **Production chains**: fields grow food or wheat; Mill (wheat → flour), Bakery (flour → bread), Iron Mine (touching an iron deposit), Toolmaker (iron + wood → tools). One worker each. Men-at-Arms and Crossbowmen need tools.
 - **Supply routes**: suppliers deliver to linked buildings (field → mill → bakery, sheep farm → weaver, iron mine / lumberjack → toolmaker), linked automatically within 12 tiles and editable via 🔗 Routes. A supplier with several receivers takes turns; a load that finds its receiver full (input store 10) goes on to the storehouse. Carts fetch missing inputs from the storehouse.

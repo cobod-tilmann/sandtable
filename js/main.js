@@ -8,10 +8,10 @@ import { createRenderer } from './render.js';
 import { attachInput } from './input.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.2.6';
+const VERSION = 'v0.2.7';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
-const ICON = { villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
+const ICON = { villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', marker: '🚩', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
 const JOB_ICON = { Farmer: '🧑‍🌾', Logger: '🪓', Miner: '⛏️', Miller: '🌀', Baker: '🧑‍🍳', Smith: '🔨', Shepherd: '🐑', Weaver: '🧵' };
 const NEED_ICON = { food: '🍖', bread: '🍞', cloth: '🧶', chapel: '⛪', wood: '🪵', tools: '🛠️', full: '' };
 const RES_NAME = { 1: 'Trees', 2: 'Gold mine', 3: 'Stone', 4: 'Berry bush', 5: 'Iron deposit' };
@@ -217,7 +217,7 @@ function buildPanel() {
     const def = BUILDINGS[sel.placing];
     return ui.setPanel({
       icon: ICON[sel.placing], title: 'Place ' + def.name + (sel.placed ? ` (${sel.placed} placed)` : ''),
-      sub: sel.ghost ? (sel.ghost.ok ? 'Tap ✓ to build here, or tap elsewhere' : sel.ghost.problem === 'territory' ? 'Outside your territory (dashed line) – tap inside it' : sel.ghost.problem === 'nodeposit' ? 'An Iron Mine must touch an iron deposit' : sel.ghost.problem === 'notrees' ? 'A Lumberjack Hut needs trees within 6 tiles' : 'Can\'t build here – tap another spot') : (sel.placed ? 'Tap the map to place another, or Done' : 'Tap the map where it should go'),
+      sub: sel.ghost ? (sel.ghost.ok ? 'Tap ✓ to build here, or tap elsewhere' : sel.ghost.problem === 'territory' ? (BUILDINGS[sel.placing].nearTerritory ? 'A Boundary Post must be next to your territory' : 'Outside your territory (dashed line) – tap inside it') : sel.ghost.problem === 'nodeposit' ? 'An Iron Mine must touch an iron deposit' : sel.ghost.problem === 'notrees' ? 'A Lumberjack Hut needs trees within 6 tiles' : 'Can\'t build here – tap another spot') : (sel.placed ? 'Tap the map to place another, or Done' : 'Tap the map where it should go'),
       buttons: [
         { icon: '✓', label: 'Build', cls: 'ok', disabled: !(sel.ghost && sel.ghost.ok), onClick: confirmPlace },
         { icon: sel.placed ? '✔︎' : '✕', label: sel.placed ? 'Done' : 'Cancel', onClick: () => { sel.placing = null; sel.ghost = null; } },
@@ -315,6 +315,7 @@ function buildPanel() {
     }
     note = `Needs: ${needs}${up}`;
   }
+  else if (own && b.type === 'marker') sub = 'Claims land within 5 tiles';
   else if (own && def.pop) sub = `+${def.pop} population`;
   else if (own && def.dropoff) sub = 'Villagers drop off resources here';
   if (own && b.done && b.type === 'farm') {
@@ -398,6 +399,7 @@ function confirmPlace() {
 function handleEvents() {
   for (const ev of state.events) {
     if (ev.type === 'attacked') { ui.toast('⚠️ You are under attack!', 'bad'); alert = { x: ev.x, y: ev.y, until: performance.now() + 6000 }; vibrate(80); }
+    else if (ev.type === 'townGrew' && ev.owner === 0) ui.toast(`🏘️ Your town grew – Town Center land radius now ${ev.radius}`);
     else if (ev.type === 'houseUp' && ev.owner === 0) ui.toast(`⬆️ A house became a ${HOUSE_TIERS[ev.tier].name}`);
     else if (ev.type === 'provoked') ui.toast('⚔️ You attacked – the enemy will fight back now', 'bad');
     else if (ev.type === 'fallow' && ev.owner === 0) ui.toast(`🌾 Field empty – need ${costText(BUILDINGS.farm.resowCost)} to resow`);
@@ -513,7 +515,7 @@ const HELP = `
 <li>Villagers build: pick a building, tap the map, then ✓. You stay in placement mode to place more of the same (the villagers build them one after another) – tap Done when finished. Idle villagers nearby come to help; villagers who build a farm start farming it (or a free field nearby). Tap an unfinished building to help, or a damaged one to repair it (costs some resources).</li>
 <li>Tap <b>✕</b> in the bottom panel to deselect.</li>
 <li>Houses add population. Farms give food once the berries run out; when a field is empty its farmer resows it for 🪵60. Each farm has an auto-resow toggle that also applies to farms touching it; new farms placed next to a field copy its setting. Tap a fallow field with a villager to resow it by hand. Storehouses shorten walks.</li>
-<li><b>Territory</b>: most buildings must go inside your dashed border. Every finished building claims some land around it (Town Center 10, Storehouse 7, Chapel 5, Tower 4, others 3, fields 2), so the town grows as you build. Town Centers, Storehouses and Watch Towers can be built anywhere you have explored for bigger jumps.</li>
+<li><b>Territory</b>: most buildings must go inside your dashed border. Every finished building claims some land around it (Town Center 10, Storehouse 7, Chapel 5, Boundary Post 5, Tower 4, others 3, fields 2). Houses claim more as they upgrade (3/4/5) and the Town Center's land grows with your residents (+1 per 13, up to +8). A 🚩 Boundary Post (20 wood) placed next to your border is the cheap way to push it out. Town Centers, Storehouses and Watch Towers can be built anywhere you have explored for bigger jumps.</li>
 <li><b>Residents</b> move into houses while their needs are met and pay taxes in gold. Full huts upgrade to Citizen houses once you have bread, and later to Townhouses (bread, cloth and a chapel nearby). No food → residents leave.</li>
 <li><b>Production</b>: fields can grow 🍖 food or 🌾 wheat (button in the field's panel). Mill: wheat → flour, Bakery: flour → bread, Toolmaker: iron + wood → tools. Each needs one worker (tap it with a villager) and a Storehouse or Town Center within 16 tiles; carts bring the goods there.</li>
 <li><b>Supply routes</b>: a wheat field delivers to its mill, a mill to its bakery, sheep farms to their weaver, an Iron Mine to its toolmaker – linked automatically when built (within 12 tiles). Change them with 🔗 Routes in the receiving building's panel. When a building's input store (10) is full, goods go to the storehouse instead, and its cart fetches missing inputs from there.</li>

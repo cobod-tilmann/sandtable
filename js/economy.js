@@ -1,6 +1,6 @@
 // Anno-style economy: territory, residents in houses, consumption, taxes, house upgrades.
 // Runs inside sim.update(); no DOM access.
-import { HUT_BUFFER, MAP_W, MAP_H, BUILDINGS, TERRITORY, TERRITORY_DEFAULT, FREE_PLACE, HOUSE_TIERS, CONSUME, GROW_TIME, LEAVE_TIME, UPGRADE_TIME, PROD_BUFFER, CART_SPEED, CART_RANGE, IN_CAP, ROUTE_RANGE, FETCH_MAX } from './config.js';
+import { HOUSE_TERRITORY, TC_GROWTH, HUT_BUFFER, MAP_W, MAP_H, BUILDINGS, TERRITORY, TERRITORY_DEFAULT, FREE_PLACE, HOUSE_TIERS, CONSUME, GROW_TIME, LEAVE_TIME, UPGRADE_TIME, PROD_BUFFER, CART_SPEED, CART_RANGE, IN_CAP, ROUTE_RANGE, FETCH_MAX } from './config.js';
 import { findPath } from './path.js';
 
 const N = MAP_W * MAP_H;
@@ -8,12 +8,20 @@ const N = MAP_W * MAP_H;
 // ---------- territory ----------
 
 // state.territory[i] = owning player (0/1) or -1. First claim wins where two overlap.
+// Land a finished building claims: houses by tier, Town Centers grow with the owner's residents.
+export function territoryRadius(state, b) {
+  if (b.type === 'house') return HOUSE_TERRITORY[b.tier || 0];
+  if (b.type === 'towncenter') return TERRITORY.towncenter + tcBonus(state, b.owner);
+  return TERRITORY[b.type] ?? TERRITORY_DEFAULT;
+}
+export const tcBonus = (state, p) => Math.min(TC_GROWTH.max, Math.floor((state.players[p].residents || 0) / TC_GROWTH.per));
+
 export function computeTerritory(state) {
   const t = state.territory || (state.territory = new Int8Array(N));
   t.fill(-1);
   const claimers = state.ents.filter(e => e.kind === 'b' && !e.dead && e.done).sort((a, b) => a.id - b.id);
   for (const b of claimers) {
-    const r = TERRITORY[b.type] ?? TERRITORY_DEFAULT;
+    const r = territoryRadius(state, b);
     const cx = b.tx + b.size / 2, cy = b.ty + b.size / 2;
     const x0 = Math.max(0, Math.floor(cx - r)), x1 = Math.min(MAP_W - 1, Math.floor(cx + r));
     const y0 = Math.max(0, Math.floor(cy - r)), y1 = Math.min(MAP_H - 1, Math.floor(cy + r));
@@ -26,8 +34,17 @@ export function computeTerritory(state) {
   state.territoryVersion = (state.territoryVersion || 0) + 1;
 }
 
+// footprint within 2 tiles of own territory
+function nearOwnTerritory(state, tx, ty, s, owner) {
+  if (state.territoryDirty || !state.territory) computeTerritory(state);
+  for (let y = ty - 2; y < ty + s + 2; y++) for (let x = tx - 2; x < tx + s + 2; x++)
+    if (x >= 0 && y >= 0 && x < MAP_W && y < MAP_H && state.territory[y * MAP_W + x] === owner) return true;
+  return false;
+}
+
 export function inTerritory(state, type, tx, ty, owner) {
   if (FREE_PLACE.includes(type) || state.noTerritory) return true; // noTerritory: test/sandbox switch
+  if (BUILDINGS[type].nearTerritory) return nearOwnTerritory(state, tx, ty, BUILDINGS[type].size, owner);
   if (state.territoryDirty || !state.territory) computeTerritory(state);
   const s = BUILDINGS[type].size;
   for (let y = ty; y < ty + s; y++) for (let x = tx; x < tx + s; x++) {
@@ -117,14 +134,16 @@ function tickPlayer(state, p, dt) {
         h.upT += dt;
         if (h.upT >= UPGRADE_TIME) {
           for (const [k, v] of Object.entries(next.up || {})) pl.res[k] -= v;
-          h.tier++; h.upT = 0; h.happy = 1;
+          h.tier++; h.upT = 0; h.happy = 1; state.territoryDirty = true;
           state.events.push({ type: 'houseUp', owner: p, tier: h.tier, id: h.id });
         }
       } else h.upT = 0;
     }
     residents += h.residents;
   }
+  const bonusBefore = tcBonus(state, p);
   pl.residents = residents;
+  if (tcBonus(state, p) !== bonusBefore) { state.territoryDirty = true; if (tcBonus(state, p) > bonusBefore) state.events.push({ type: 'townGrew', owner: p, radius: TERRITORY.towncenter + tcBonus(state, p) }); }
   pl.taxPerMin = taxPerMin;
   pl.short = [...short];
 }

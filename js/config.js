@@ -52,14 +52,16 @@ export const BUILDINGS = {
                 prod: { in: {}, out: { wood: 1 }, time: 0 }, gather: { code: 1, res: 'wood', radius: 6, rateMul: 1.5, carry: 15 } },
   ironmine:   { name: 'Iron Mine',   short: 'Mine', size: 2, hp: 400, sight: 3, cost: { wood: 80, stone: 20 }, buildTime: 25, armor: 2, prod: { in: {}, out: { iron: 1 }, time: 10, mine: 5 } },
   toolmaker:  { name: 'Toolmaker',   short: 'Tools', size: 2, hp: 400, sight: 3, cost: { wood: 100, stone: 50 }, buildTime: 30, armor: 2, prod: { in: { iron: 2, wood: 1 }, out: { tools: 1 }, time: 15 } },
+  // boundary post: claims land next to your territory, nothing else
+  marker:     { name: 'Boundary Post', short: 'Post', size: 1, hp: 150, sight: 4, cost: { wood: 20 }, buildTime: 5, armor: 1, nearTerritory: true },
   tower:      { name: 'Watch Tower', short: 'Tower', size: 1, hp: 500,  sight: 8, cost: { wood: 25, stone: 100 }, buildTime: 30, attack: 6, range: 7, cooldown: 2, armor: 3 },
 };
 
 // Order of the build menu for villagers
-export const BUILD_MENU = ['house', 'farm', 'storehouse', 'lumberjack', 'mill', 'bakery', 'sheepfarm', 'weaver', 'chapel', 'ironmine', 'toolmaker', 'barracks', 'tower', 'towncenter'];
+export const BUILD_MENU = ['marker', 'house', 'farm', 'storehouse', 'lumberjack', 'mill', 'bakery', 'sheepfarm', 'weaver', 'chapel', 'ironmine', 'toolmaker', 'barracks', 'tower', 'towncenter'];
 // Build menu groups (value streams); tapping a group shows its buildings
 export const BUILD_GROUPS = [
-  { id: 'town',  icon: '🏠', label: 'Town',     items: ['house', 'storehouse', 'chapel', 'towncenter'] },
+  { id: 'town',  icon: '🏠', label: 'Town',     items: ['house', 'storehouse', 'marker', 'chapel', 'towncenter'] },
   { id: 'food',  icon: '🌾', label: 'Food',     items: ['farm', 'mill', 'bakery'] },
   { id: 'cloth', icon: '🧶', label: 'Cloth',    items: ['sheepfarm', 'weaver'] },
   { id: 'tools', icon: '🛠️', label: 'Wood & tools', items: ['lumberjack', 'ironmine', 'toolmaker'] },
@@ -74,8 +76,10 @@ export const INTERACT = 0.6;       // tiles: how close a villager must be to gat
 // Territory radius (tiles from the building centre) claimed by each finished building, so the town
 // grows as you build. Most buildings must stand inside your territory; FREE_PLACE buildings may go
 // anywhere you have explored (big jumps). Buildings not listed claim TERRITORY_DEFAULT.
-export const TERRITORY = { towncenter: 10, storehouse: 7, chapel: 5, tower: 4, farm: 2 };
+export const TERRITORY = { towncenter: 10, storehouse: 7, chapel: 5, tower: 4, farm: 2, marker: 5 };
 export const TERRITORY_DEFAULT = 3;
+export const HOUSE_TERRITORY = [3, 4, 5];           // hut, citizen house, townhouse
+export const TC_GROWTH = { per: 13, max: 8 };       // Town Center radius +1 per 13 residents (up to +8)
 export const FREE_PLACE = ['towncenter', 'storehouse', 'tower'];
 
 // Houses: residents live here, consume goods and pay taxes. Tier 0 = new house.

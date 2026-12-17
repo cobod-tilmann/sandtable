@@ -583,6 +583,12 @@ function drawBuilding(c, b, now) {
       c.fillStyle = '#4a3420'; c.beginPath(); c.arc(x + s / 2, y + s - 9, 4, Math.PI, 0); c.fill(); c.fillRect(x + s / 2 - 4, y + s - 9, 8, 6);
       break;
     }
+    case 'marker': {
+      c.fillStyle = '#7a5230'; c.fillRect(x + s / 2 - 1.5, y - 8, 3, s + 4);                 // post
+      c.fillStyle = col; c.beginPath(); c.moveTo(x + s / 2 + 1.5, y - 8); c.lineTo(x + s / 2 + 13, y - 3 + Math.sin(now / 400 + b.id) * 1.5); c.lineTo(x + s / 2 + 1.5, y + 2); c.fill();
+      c.fillStyle = '#8a8a82'; c.beginPath(); c.ellipse(x + s / 2, y + s - 3, 7, 3, 0, 0, Math.PI * 2); c.fill(); // stones at the foot
+      break;
+    }
     case 'lumberjack': {
       c.fillStyle = '#7b5530'; c.fillRect(x + 4, y + s * 0.42, s - 18, s * 0.58 - 4);              // log cabin
       c.strokeStyle = 'rgba(0,0,0,0.25)'; c.lineWidth = 1;
