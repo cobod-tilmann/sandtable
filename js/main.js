@@ -8,7 +8,7 @@ import { createRenderer, towersInReach } from './render.js';
 import { attachInput } from './input.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.2.13';
+const VERSION = 'v0.2.14';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { watchman: '💂', villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', marker: '🚩', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
@@ -47,7 +47,8 @@ function clampCam() {
 }
 function hudInsets() {
   const box = id => { const e = document.getElementById(id); return e ? e.getBoundingClientRect() : { height: 0, width: 0 }; };
-  return { top: box('topbar').height, bottom: box('panel').height, left: box('side').width + 8, right: 0 };
+  const gap = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--gap')) || 0;
+  return { top: box('topbar').height, bottom: box('panel').height - gap, left: box('side').width + 8, right: 0 };
 }
 function centerOn(x, y) { const { W, H } = R.size; cam.x = x * TILE - W / 2 / cam.z; cam.y = y * TILE - H / 2 / cam.z + 40 / cam.z; clampCam(); }
 const toWorld = (sx, sy) => [(cam.x + sx / cam.z) / TILE, (cam.y + sy / cam.z) / TILE];
@@ -690,7 +691,22 @@ function gameOver(winner, reason) {
 }
 
 // ---------- boot ----------
-function resize() { R.resize(); if (state) clampCam(); }
+// iOS standalone bug: the layout viewport can be shorter than the screen, leaving a dead band at the
+// bottom. Measure it and stretch the canvas / move the panel into it (CSS var --gap).
+function fixStandaloneGap() {
+  const standalone = navigator.standalone || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+  let gap = 0;
+  if (standalone && screen && screen.height) {
+    const portrait = window.innerHeight >= window.innerWidth;
+    const full = portrait ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height);
+    const g = Math.round(full - window.innerHeight);
+    if (g > 0 && g < 120) gap = g;  // only the known band, never a keyboard or split view
+  }
+  document.documentElement.style.setProperty('--gap', gap + 'px');
+}
+function resize() { fixStandaloneGap(); R.resize(); if (state) clampCam(); }
+window.visualViewport && window.visualViewport.addEventListener('resize', resize);
+window.addEventListener('orientationchange', () => setTimeout(resize, 300));
 window.addEventListener('resize', resize);
 resize();
 attachInput(canvas, {
