@@ -251,6 +251,12 @@ export function createRenderer(canvas, mini) {
       const w = e.kind === 'u' ? 18 : e.size * 18;
       bar(ctx, cx - w / 2, cy, w, 3, e.hp / hp, e.owner === 0 ? '#5fd35f' : '#e0503c');
     }
+    // unclaimed buildings: flag and claim progress
+    for (const b of bs) {
+      if (b.owner >= 0) continue;
+      bubble(ctx, (b.tx + b.size / 2) * TILE, b.ty * TILE - 12, '🏳️', now);
+      if (b.claim) bar(ctx, b.tx * TILE + 4, b.ty * TILE + 3, b.size * TILE - 8, 4, b.claim.t / 5, PLAYER_COLORS[b.claim.p]);
+    }
     // status bubbles (own houses and production buildings)
     for (const b of bs) {
       if (b.owner !== 0 || !b.done) continue;

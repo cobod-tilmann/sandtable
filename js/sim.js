@@ -1,8 +1,9 @@
 // Game simulation: state, entities, commands and the per-frame update.
 // No DOM access here, so it can also run headless (node) for testing.
-import { ROAD, DEMOLISH, PATROL, JOBS, HUT_BUFFER, IN_CAP, GOALS, MAP_W, MAP_H, UNITS, BUILDINGS, TILE_RES, R, CARRY, FARM_RATE, START_RES, POP_MAX, INTERACT, HELP_RADIUS, RES_TYPES } from './config.js';
+import { CLAIM, ROAD, DEMOLISH, PATROL, JOBS, HUT_BUFFER, IN_CAP, GOALS, MAP_W, MAP_H, UNITS, BUILDINGS, TILE_RES, R, CARRY, FARM_RATE, START_RES, POP_MAX, INTERACT, HELP_RADIUS, RES_TYPES } from './config.js';
 import { generateMap, passable, idx, inBounds, basePos, findNearestResource } from './map.js';
 import { findPath } from './path.js';
+import { toGameMap } from './mapfile.js';
 import { record } from './stats.js';
 import { speedAt, tread, updateWear, clearRoadUnder, ensureRoadLayers, layRoad, cancelRoadJob } from './roads.js';
 import { updateEconomy, updateProduction, computeTerritory, inTerritory, initHouse, autoLink, deliveryTarget, receive, resourceInRadius, digCode, DIG_GOOD, outputOf, CORNER } from './economy.js';
@@ -13,10 +14,12 @@ const SAVE_VERSION = 2;
 
 // aiMode: 'aggressive' = AI attacks on its own; 'friendly' = nobody auto-attacks until the player hurts the AI.
 // goal: 'conquest' | 'res100' | 'res200' (see GOALS in config)
-export function newGame(seed = (Math.random() * 1e9) | 0, { aiMode = 'aggressive', goal = 'conquest' } = {}) {
-  const map = generateMap(seed);
+// mapData: a custom map from the map builder (see mapfile.js) instead of a generated one
+export function newGame(seed = (Math.random() * 1e9) | 0, { aiMode = 'aggressive', goal = 'conquest', mapData = null } = {}) {
+  const map = mapData ? toGameMap(mapData) : generateMap(seed);
+  if (mapData) seed = mapData.seed ?? null;
   const state = {
-    version: SAVE_VERSION, seed, time: 0, nextId: 1, map,
+    version: SAVE_VERSION, seed, mapName: mapData ? mapData.name : null, time: 0, nextId: 1, map,
     ents: [], byId: new Map(), projectiles: [],
     players: [0, 1].map(i => ({ res: { ...START_RES }, pop: 0, popCap: 0, isAI: i === 1, lastAlert: -99 })),
     explored: new Uint8Array(MAP_W * MAP_H),
@@ -36,6 +39,8 @@ export function newGame(seed = (Math.random() * 1e9) | 0, { aiMode = 'aggressive
     for (let k = 0; k < 3; k++) spawnUnit(state, 'villager', p, sx + (k - 1) * 0.0, sy + (k - 1) * 1.0);
     tc.rally = null;
   }
+  // buildings placed in the map builder (unclaimed ones belong to nobody until claimed)
+  for (const b of (mapData && mapData.buildings) || []) addBuilding(state, b.type, b.owner, b.tx, b.ty, true);
   recountPop(state);
   updateFog(state);
   return state;
@@ -174,7 +179,7 @@ function kill(state, e) {
 export function recountPop(state) {
   for (const p of state.players) { p.pop = 0; p.popCap = 0; }
   for (const e of state.ents) {
-    if (e.dead) continue;
+    if (e.dead || e.owner < 0) continue;
     const p = state.players[e.owner];
     if (e.kind === 'u') p.pop++;
     else if (e.done && BUILDINGS[e.type].pop) p.popCap += BUILDINGS[e.type].pop;
@@ -609,10 +614,33 @@ export function update(state, dt) {
     state.ents = state.ents.filter(e => { if (e.dead) state.byId.delete(e.id); return !e.dead; });
     recountPop(state);
   }
+  updateClaims(state, dt);
   state.fogT -= dt;
   if (state.fogT <= 0) { state.fogT = 0.25; updateFog(state); }
   state.checkT -= dt;
   if (state.checkT <= 0) { state.checkT = 1; recountPop(state); checkWin(state); }
+}
+
+// Unclaimed buildings (custom maps): the side with a unit next to it for CLAIM.time seconds,
+// and no rival unit within CLAIM.guard tiles, takes it over.
+function updateClaims(state, dt) {
+  for (const b of state.ents) {
+    if (b.kind !== 'b' || b.dead || b.owner >= 0) continue;
+    const r = rectOf(b);
+    const near = state.ents.filter(u => u.kind === 'u' && !u.dead && distToRect(u.x, u.y, r) <= CLAIM.guard);
+    const at = new Set(near.filter(u => distToRect(u.x, u.y, r) <= CLAIM.range).map(u => u.owner));
+    const sides = new Set(near.map(u => u.owner));
+    if (at.size !== 1 || sides.size !== 1) { b.claim = null; continue; }
+    const p = [...at][0];
+    if (!b.claim || b.claim.p !== p) b.claim = { p, t: 0 };
+    b.claim.t += dt;
+    if (b.claim.t >= CLAIM.time) {
+      b.owner = p; b.claim = null;
+      if (b.type === 'house') initHouse(b);
+      state.territoryDirty = true; autoLink(state, b); recountPop(state);
+      state.events.push({ type: 'claimed', owner: p, building: b.type, x: centerOf(b)[0], y: centerOf(b)[1] });
+    }
+  }
 }
 
 function checkWin(state) {
@@ -806,7 +834,7 @@ function idleBehaviour(state, u, dt) {
 function findEnemy(state, u, range, includeBuildings) {
   let best = null, bestD = Infinity;
   for (const e of state.ents) {
-    if (e.dead || e.owner === u.owner) continue;
+    if (e.dead || e.owner === u.owner || e.owner < 0) continue;   // unclaimed buildings are nobody's enemy
     if (e.kind === 'b' && (!includeBuildings || e.type === 'farm')) continue;
     const d = e.kind === 'u' ? Math.hypot(e.x - u.x, e.y - u.y) : distToRect(u.x, u.y, rectOf(e)) + 3; // prefer units
     if (d < bestD && d <= range + (e.kind === 'b' ? 3 : 0)) { best = e; bestD = d; }
@@ -1275,7 +1303,7 @@ function afterBuild(state, u, b) {
 // ---- buildings ----
 
 function updateBuilding(state, b, dt) {
-  if (!b.done) return;
+  if (!b.done || b.owner < 0) return;   // unclaimed: does nothing until someone claims it
   const def = BUILDINGS[b.type];
   if (def.attack && !atPeace(state)) {
     b.cd -= dt;

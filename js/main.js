@@ -9,8 +9,9 @@ import { attachInput } from './input.js';
 import { planRoad, buildRoad, removeRoad, roadCost, roadProblem, pendingRoad, cancelRoadJob } from './roads.js';
 import { initUI, costText } from './ui.js';
 import { rates } from './stats.js';
+import * as MF from './mapfile.js';
 
-const VERSION = 'v0.2.26';
+const VERSION = 'v0.3.0';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { watchman: '💂', villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', marker: '🚩', fishery: '🎣', butcher: '🔪', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
@@ -146,6 +147,7 @@ function onTap(sx, sy) {
     if (vills.length && !hit.building && pendingRoad(state, idx(Math.floor(wx), Math.floor(wy)))) { S.cmdPave(state, vills.map(v => v.id), 0); marker(wx, wy, '#f0c040'); return; }
     if (hit.building) {
       const b = hit.building;
+      if (b.owner < 0) { const [cx, cy] = S.centerOf(b); S.cmdMove(state, ids, cx, cy); marker(wx, wy, '#fff'); ui.toast('Keep a unit next to it for 5 s to claim it'); return; }
       if (b.owner !== 0) { S.cmdAttack(state, ids, b.id); marker(wx, wy, '#ff5a4a'); return; }
       if (vills.length && b.demolishing) { S.cmdHelpDemolish(state, vills.map(v => v.id), b.id); marker(wx, wy, '#f0c040'); return; }
       if (vills.length && !b.done) { S.cmdBuild(state, vills.map(v => v.id), b.id); marker(wx, wy, '#f0c040'); return; }
@@ -339,8 +341,12 @@ function buildPanel() {
   // building
   const b = first, def = BUILDINGS[b.type];
   const buttons = [], queue = [];
-  let sub = own ? '' : 'Enemy';
+  let sub = own ? '' : b.owner < 0 ? 'Unclaimed' : 'Enemy';
   let note = '', title = def.name;
+  if (b.owner < 0) {
+    sub = b.claim ? `${b.claim.p === 0 ? 'You are' : 'The enemy is'} claiming it – ${Math.floor(b.claim.t / 5 * 100)}%` : 'Unclaimed';
+    note = 'Nobody owns this building. Select units and tap it: a unit that stays next to it for 5 s, with no enemy unit close by, claims it for you.';
+  }
   if (own && !b.done) sub = `Under construction ${Math.floor(b.progress * 100)}%`;
   else if (own && b.type === 'farm') sub = (b.crop === 'wheat' ? (routesOf(b).some(id => state.byId.get(id)) ? `🔗 Wheat → ${routesOf(b).filter(id => state.byId.get(id)).length > 1 ? 'mills' : 'Mill'} · ` : 'Wheat → storehouse · ') : '') + (b.food > 0 ? `${Math.floor(b.food)} left`
     : b.sow != null ? `Sowing ${Math.floor(b.sow * 100)}%`
@@ -445,7 +451,7 @@ function buildPanel() {
       } });
   }
   return ui.setPanel({ icon: ICON[b.type], title, sub, hp: [b.hp, def.hp], buttons, queue, note, close: deselect },
-    `b|${sel.demolish === b.id && performance.now() < sel.demolishUntil}|${b.demolishing}|${b.id}|${b.dig}|${b.side ? JSON.stringify(b.side) : ''}|${b.resow}|${b.crop}|${routesOf(b).join(',')}|${S.activeWorkers(state, b).length}|${S.activeFarmer(state, b) ? 1 : 0}|${sub}|${note}|${Math.ceil(b.hp)}|${b.queue.map(q => q.type + Math.floor(q.t / UNITS[q.type].time * 20)).join(',')}|${affordSig}`);
+    `b|${sel.demolish === b.id && performance.now() < sel.demolishUntil}|${b.demolishing}|${b.claim ? b.claim.p + ':' + Math.floor(b.claim.t) : ''}|${b.id}|${b.dig}|${b.side ? JSON.stringify(b.side) : ''}|${b.resow}|${b.crop}|${routesOf(b).join(',')}|${S.activeWorkers(state, b).length}|${S.activeFarmer(state, b) ? 1 : 0}|${sub}|${note}|${Math.ceil(b.hp)}|${b.queue.map(q => q.type + Math.floor(q.t / UNITS[q.type].time * 20)).join(',')}|${affordSig}`);
 }
 
 // Men-at-Arms, Watchmen, Crossbowmen, Villagers ...
@@ -512,6 +518,7 @@ function handleEvents() {
     else if (ev.type === 'fallow' && ev.owner === 0) ui.toast(`🌾 Field empty – need ${costText(BUILDINGS.farm.resowCost)} to resow`);
     else if (ev.type === 'repairStopped' && ev.owner === 0) ui.toast('🔨 Repair stopped – not enough ' + ev.missing.join(' & '));
     else if (ev.type === 'repaired' && ev.owner === 0) ui.toast(`🔨 ${BUILDINGS[ev.building].name} repaired`);
+    else if (ev.type === 'claimed') ui.toast(ev.owner === 0 ? `🏳️ You claimed the ${BUILDINGS[ev.building].name}` : `🚩 The enemy claimed a ${BUILDINGS[ev.building].name}`);
     else if (ev.type === 'digSwitch' && ev.owner === 0) ui.toast(`⛏️ No ${ev.from} left in reach – a mine now digs ${ev.to}`);
     else if (ev.type === 'demolished' && ev.owner === 0 && ev.done) ui.toast(`🔨 ${BUILDINGS[ev.building].name} demolished`);
     else if (ev.type === 'built' && ev.owner === 0) ui.toast(`${ICON[ev.building]} ${BUILDINGS[ev.building].name} finished`);
@@ -658,6 +665,7 @@ const HELP = `
 <li><b>Watchmen</b> (Barracks): select them, tap 🔁 Patrol and two Watch Towers up to 20 tiles apart. While they patrol, the land along the route (4 tiles each side) is yours; it lapses 30 s after the last watchman leaves. Buildings keep their own land.</li>
 <li>A <b>Mine</b> (two miners) digs iron, gold or stone within 5 tiles (switch in its panel if several are in reach) – 1.6× faster than villagers. Iron only comes from mines; gold and stone can also be mined by hand. Men-at-Arms and Crossbowmen need 🛠️ tools.</li>
 <li><b>Demolish</b> 🔨 (in a building's panel, tap twice): a finished building stops working and a free villager takes it down (half its build time; send more villagers to go faster). You get half its cost back plus the goods stored in it. An unfinished foundation is cancelled at once with a full refund.</li>
+<li><b>Map builder</b> 🗺️ (menu, best on a computer): paint water, trees and deposits, set both starts, place buildings that are yours, the enemy's or unclaimed. Mirror keeps both sides equal. Save it as a file or copy a short map code, then load it in New game → Map, or press ▶ Play. <b>Unclaimed buildings</b> 🏳️ belong to whoever keeps a unit next to them for 5 s with no rival unit close by – the enemy tries too.</li>
 <li><b>Economy overview</b>: tap the resource bar at the top. It shows, per minute over the last 2 minutes, how much of each good is made and used, by whom, and what your residents want – so you can see where a chain is short.</li>
 <li><b>Roads</b> 🛤️ (Town Center or the build menu): tap a start and an end tile, then ✓. A free villager paves the tiles (about a second each). Units and carts are 30% slower on open ground and full speed on roads, and they prefer roads. 2 stone per tile. Well-walked ground wears into a dirt path that shows where your people go.</li>
 <li><b>Fish or meat</b> 🐟🥩: Citizens and Patricians need it. A Fishery at a lake sends its fisher out by boat (fished spots recover slowly); every 3rd batch a Sheep Farm also sends an old sheep to a Butcher, which makes meat.</li>
@@ -715,13 +723,14 @@ function openMenu() {
   const o = ui.showOverlay(`
     <h1>Sandtable</h1>
     <div class="ver">${VERSION}${hasGame ? ` · game time ${Math.floor(state.time / 60)}:${String(Math.floor(state.time % 60)).padStart(2, '0')}` : ''}</div>
-    ${hasGame ? `<div class="ver seed">Map seed <b>${state.seed}</b></div>` : ''}
+    ${hasGame ? (state.mapName && !String(state.mapName).startsWith('Seed ') || state.seed == null ? `<div class="ver seed">Map <b>${esc(state.mapName || 'Custom map')}</b>${state.seed != null ? ` · based on seed ${state.seed}` : ''}</div>` : `<div class="ver seed">Map seed <b>${state.seed}</b>${state.mapName ? ' (edited)' : ''}</div>`) : ''}
     ${hasGame && state.winner < 0 ? '<button data-a="resume" class="primary">Resume</button>' : ''}
     ${!hasGame && hasSave() ? '<button data-a="continue" class="primary">Continue</button>' : ''}
     <button data-a="new">New game</button>
     ${hasGame ? `<button data-a="speed">Speed: ${speed}×</button>` : ''}
     ${hasGame && state.winner < 0 ? `<button data-a="aimode">Enemy: ${state.aiMode === 'friendly' ? (state.provoked ? '☮️ Friendly (provoked – fighting back)' : '☮️ Friendly') : '⚔️ Aggressive'}</button>` : ''}
     <button data-a="help">How to play</button>
+    <button data-a="builder">🗺️ Map builder</button>
     <div class="row">
       ${hasGame ? '<button data-a="export" class="small">Export save</button>' : ''}
       <button data-a="import" class="small">Import save</button>
@@ -746,6 +755,7 @@ function menuAction(a) {
     const o = ui.showOverlay(HELP + '<button data-a="back" class="primary">Back</button>');
     o.querySelector('button').addEventListener('click', () => openMenu());
   }
+  else if (a === 'builder') { if (state) autosave(); location.href = 'editor.html'; }
   else if (a === 'export') exportSave();
   else if (a === 'import') document.getElementById('file-import').click();
 }
@@ -753,8 +763,8 @@ const MODE_KEY = 'sandtable.aiMode';
 const modePref = () => { try { return localStorage.getItem(MODE_KEY) || 'aggressive'; } catch (e) { return 'aggressive'; } };
 const saveModePref = m => { try { localStorage.setItem(MODE_KEY, m); } catch (e) { /* ignore */ } };
 const GOAL_KEY = 'sandtable.goal';
-function chooseMode() {
-  let seedText = '';
+function chooseMode(preMap = null) {
+  let seedText = '', mapData = preMap;
   let mode = modePref();
   let goal = (() => { try { return localStorage.getItem(GOAL_KEY) || 'conquest'; } catch (e) { return 'conquest'; } })();
   const render = () => {
@@ -766,22 +776,44 @@ function chooseMode() {
       </div>
       <div class="opt-label">Goal</div>
       ${GOALS.map(g => `<button data-g="${g.id}" class="${goal === g.id ? 'primary' : ''}">${g.label}<br><small>${g.sub}</small></button>`).join('')}
-      <div class="opt-label">Map seed</div>
-      <input id="seed-in" class="seed-in" inputmode="numeric" autocomplete="off" placeholder="empty = random map" value="${seedText.replace(/"/g, '&quot;')}">
+      <div class="opt-label">Map</div>
+      ${mapData ? `<div class="custom-map"><span>🗺️ <b>${esc(mapData.name)}</b></span><button data-k="unmap" class="small">✕</button></div>`
+        : `<input id="seed-in" class="seed-in" inputmode="numeric" autocomplete="off" placeholder="Seed – empty = random map" value="${seedText.replace(/"/g, '&quot;')}">
+      <div class="row"><button data-k="mapfile" class="small">🗺️ Open map file</button><button data-k="mapcode" class="small">Paste map code</button></div>`}
       <button data-a="start" class="go">Start</button>
       <button data-a="back" class="small">Back</button>`);
-    o.querySelector('#seed-in').addEventListener('input', e => { seedText = e.target.value; });
-    o.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
+    const si = o.querySelector('#seed-in'); if (si) si.addEventListener('input', e => { seedText = e.target.value; });
+    o.querySelectorAll('button').forEach(b => b.addEventListener('click', async () => {
+      if (b.dataset.k === 'unmap') { mapData = null; return render(); }
+      if (b.dataset.k === 'mapfile') { pickMapFile(m => { mapData = m; render(); }); return; }
+      if (b.dataset.k === 'mapcode') {
+        const code = window.prompt('Paste a map code (STM1.…)');
+        if (!code) return;
+        try { mapData = await MF.fromCode(code); render(); } catch (e) { ui.toast('⚠️ ' + e.message); }
+        return;
+      }
       if (b.dataset.m) { mode = b.dataset.m; return render(); }
       if (b.dataset.g) { goal = b.dataset.g; return render(); }
       if (b.dataset.a === 'back') return openMenu();
       saveModePref(mode);
       try { localStorage.setItem(GOAL_KEY, goal); } catch (e) { /* ignore */ }
-      startGame(S.newGame(parseSeed(seedText), { aiMode: mode, goal }));
+      if (mapData) { const p = MF.problems(mapData); if (p.length) return ui.toast('⚠️ ' + p[0]); }
+      startGame(mapData ? S.newGame(undefined, { aiMode: mode, goal, mapData }) : S.newGame(parseSeed(seedText), { aiMode: mode, goal }));
     }));
   };
   render();
 }
+// open a map file made in the map builder
+function pickMapFile(done) {
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.json,application/json';
+  inp.onchange = async () => {
+    const f = inp.files[0]; if (!f) return;
+    try { done(MF.fromFile(JSON.parse(await f.text()))); } catch (e) { ui.toast('⚠️ ' + e.message); }
+  };
+  inp.click();
+}
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
 // map seed from the New game field: empty = random, a number = that seed, any other text is hashed
 function parseSeed(text) {
   const t = String(text || '').trim();
@@ -848,7 +880,12 @@ attachInput(canvas, {
   cam, getZoomLimits: zoomLimits, boxMode: () => boxMode, clampCam,
   onTap, onBox, onBoxDrag: b => { sel.box = b; },
 });
-openMenu();
+// ▶ Play in the map builder hands over its map here
+const pendingMap = (() => {
+  if (!/[?&]map=pending/.test(location.search)) return null;
+  try { const s = localStorage.getItem('sandtable.pendingMap'); localStorage.removeItem('sandtable.pendingMap'); return s ? MF.fromFile(JSON.parse(s)) : null; } catch (e) { return null; }
+})();
+if (pendingMap) { history.replaceState(null, '', location.pathname); chooseMode(pendingMap); } else openMenu();
 requestAnimationFrame(frame);
 
 // Offline support + automatic updates: check for a new version on start and whenever the app comes

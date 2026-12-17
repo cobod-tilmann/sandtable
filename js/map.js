@@ -17,6 +17,26 @@ export const T = { GRASS: 0, WATER: 1 };
 // made before v0.2.26; newer maps pick a corner and an offset from their seed (map.tcPos).
 export const TC_POS = [{ tx: 6, ty: 54 }, { tx: MAP_W - 6 - 3, ty: MAP_H - 54 - 3 }];
 export const basePos = map => (map && map.tcPos) || TC_POS;
+// version of the map generator: a seed only means the same map for the same generator
+export const GEN_VERSION = 'g2';
+
+// is there a way over land between the two bases? (occ: tiles taken by buildings, -1 = free)
+export function connectedBases(terrain, res, bases, occ) {
+  const free = (x, y) => x >= 0 && y >= 0 && x < MAP_W && y < MAP_H && terrain[idx(x, y)] === T.GRASS && !res[idx(x, y)] && (!occ || occ[idx(x, y)] < 0);
+  const ring = b => { const t = []; for (let y = b.ty - 1; y <= b.ty + 3; y++) for (let x = b.tx - 1; x <= b.tx + 3; x++) if ((x < b.tx || x > b.tx + 2 || y < b.ty || y > b.ty + 2) && free(x, y)) t.push([x, y]); return t; };
+  const goal = new Set(ring(bases[1]).map(([x, y]) => idx(x, y)));
+  const seen = new Uint8Array(MAP_W * MAP_H), q = ring(bases[0]);
+  for (const [x, y] of q) seen[idx(x, y)] = 1;
+  while (q.length) {
+    const [x, y] = q.pop();
+    if (goal.has(idx(x, y))) return true;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = x + dx, ny = y + dy;
+      if (free(nx, ny) && !seen[idx(nx, ny)]) { seen[idx(nx, ny)] = 1; q.push([nx, ny]); }
+    }
+  }
+  return false;
+}
 
 export function newMap() {
   const n = MAP_W * MAP_H;

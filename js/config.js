@@ -117,6 +117,8 @@ export const GOALS = [
 ];
 
 export const PLAYER_COLORS = ['#2f6fdf', '#d6402f'];
+PLAYER_COLORS[-1] = '#9a8f7a';      // unclaimed buildings (custom maps)
+export const CLAIM = { time: 5, range: 1.5, guard: 5 }; // stand next to an unclaimed building for `time` s, no rival unit within `guard` tiles
 export const PLAYER_NAMES = ['You', 'Enemy'];
 
 export const RES_ICON = { food: '🍖', wood: '🪵', gold: '🪙', stone: '🪨', wheat: '🌾', flour: '🍚', bread: '🍞', iron: '⛓️', tools: '🛠️', wool: '🧶', cloth: '👕', sheep: '🐏', meat: '🥩', fish: '🐟', protein: '🐟' };

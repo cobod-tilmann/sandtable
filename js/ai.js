@@ -51,6 +51,21 @@ function think(state, p, ai) {
   const has = type => bs.filter(b => b.type === type);
   const res = me.res;
 
+  // --- unclaimed buildings (custom maps): send someone to claim the ones near home ---
+  ai.claimT = (ai.claimT || 0) - 1;
+  if (ai.claimT <= 0) {
+    ai.claimT = 8;
+    const target = state.ents.filter(e => e.kind === 'b' && !e.dead && e.owner < 0 && Math.hypot(centerOf(e)[0] - base[0], centerOf(e)[1] - base[1]) < 22)
+      .sort((a, b) => Math.hypot(centerOf(a)[0] - base[0], centerOf(a)[1] - base[1]) - Math.hypot(centerOf(b)[0] - base[0], centerOf(b)[1] - base[1]))[0];
+    const going = target && mine.some(u => u.kind === 'u' && u.task && u.task.k === 'move' && Math.hypot(u.task.x - centerOf(target)[0], u.task.y - centerOf(target)[1]) < 3);
+    if (target && !going) {
+      const pool = [...army.filter(u => !u.task), ...vills.filter(u => !u.task || u.task.k === 'gather')];
+      const [cx, cy] = centerOf(target);
+      const u = pool.sort((a, b) => Math.hypot(a.x - cx, a.y - cy) - Math.hypot(b.x - cx, b.y - cy))[0];
+      if (u) cmdMove(state, [u.id], cx, cy);
+    }
+  }
+
   // --- villagers ---
   if (tc && tc.queue.length === 0 && vills.length < 28 && me.pop < me.popCap) cmdTrain(state, tc.id, 'villager');
 
@@ -206,8 +221,8 @@ function repairs(state, p, bs, vills) {
 }
 
 function enemyTarget(state, p) {
-  const enemy = state.ents.filter(e => e.owner !== p && !e.dead && e.kind === 'b');
-  return enemy.find(e => e.type === 'towncenter') || enemy[0] || state.ents.find(e => e.owner !== p && !e.dead);
+  const enemy = state.ents.filter(e => e.owner === 1 - p && !e.dead && e.kind === 'b');
+  return enemy.find(e => e.type === 'towncenter') || enemy[0] || state.ents.find(e => e.owner === 1 - p && !e.dead);
 }
 
 function assignFood(state, p, v, base, bs, res) {

@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#14161b">
+<title>Sandtable – Map builder</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="css/editor.css">
+</head>
+<body>
+<header id="bar">
+  <a class="brand" href="./" title="Back to the game">⬅︎ Sandtable</a>
+  <input id="name" maxlength="40" placeholder="Map name" aria-label="Map name">
+  <div class="group">
+    <button data-a="new" title="New map from a seed, random, or empty">New…</button>
+    <button data-a="open" title="Open a map file">Open file</button>
+    <button data-a="paste" title="Load a map code">Paste code</button>
+  </div>
+  <div class="group">
+    <button data-a="undo" title="Undo (Ctrl+Z)">↶</button>
+    <button data-a="redo" title="Redo (Ctrl+Shift+Z)">↷</button>
+  </div>
+  <div class="group">
+    <button data-a="save" title="Download the map as a file">⬇︎ Save file</button>
+    <button data-a="code" title="Copy a short code you can paste into New game">Copy code</button>
+    <button data-a="play" class="play" title="Start a game on this map">▶ Play</button>
+  </div>
+</header>
+<aside id="tools"></aside>
+<main id="stage"><canvas id="cv"></canvas></main>
+<footer id="status"></footer>
+<div id="dialog" class="hidden"><div class="card"></div></div>
+<input type="file" id="file" accept=".json,application/json" hidden>
+<script type="module" src="js/editor.js"></script>
+</body>
+</html>

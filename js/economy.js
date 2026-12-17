@@ -23,7 +23,7 @@ export const tcBonus = (state, p) => Math.min(TC_GROWTH.max, Math.floor((state.p
 export function computeTerritory(state) {
   const t = state.territory || (state.territory = new Int8Array(N));
   t.fill(-1);
-  const claimers = state.ents.filter(e => e.kind === 'b' && !e.dead && e.done).sort((a, b) => a.id - b.id);
+  const claimers = state.ents.filter(e => e.kind === 'b' && !e.dead && e.done && e.owner >= 0).sort((a, b) => a.id - b.id);
   for (const b of claimers) {
     const r = territoryRadius(state, b);
     const cx = b.tx + b.size / 2, cy = b.ty + b.size / 2;
@@ -419,7 +419,7 @@ export function updateProduction(state, dt) {
   if (!state.carts) state.carts = [];
   for (const b of state.ents) {
     const prod = BUILDINGS[b.type] && BUILDINGS[b.type].prod;
-    if (!prod || !b.done || b.dead) continue;
+    if (!prod || !b.done || b.dead || b.owner < 0) continue;
     if (b.demolishing) { b.status = 'demolish'; continue; }
     if (b.out == null) { b.out = 0; b.pt = null; }
     b.inStock = b.inStock || {};
