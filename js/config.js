@@ -75,6 +75,9 @@ export const BUILD_GROUPS = [
   { id: 'army',  icon: '⚔️', label: 'Military', items: ['barracks', 'tower'] },
 ];
 
+// Roads: units walk at `offroad` × speed on open ground, full speed on roads
+export const ROAD = { offroad: 0.7, cost: { stone: 2 }, refund: { stone: 1 } };
+
 export const HELP_RADIUS = 8;      // tiles: idle villagers this close to a new foundation come and help
 export const INTERACT = 0.6;       // tiles: how close a villager must be to gather/build/drop off
 

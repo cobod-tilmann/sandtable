@@ -2,6 +2,7 @@
 // Runs inside sim.update(); no DOM access.
 import { NEED_GOODS, PATROL, HOUSE_TERRITORY, TC_GROWTH, HUT_BUFFER, MAP_W, MAP_H, BUILDINGS, TERRITORY, TERRITORY_DEFAULT, FREE_PLACE, HOUSE_TIERS, CONSUME, GROW_TIME, LEAVE_TIME, UPGRADE_TIME, PROD_BUFFER, CART_SPEED, CART_RANGE, IN_CAP, ROUTE_RANGE, FETCH_MAX } from './config.js';
 import { findPath } from './path.js';
+import { speedAt, tread } from './roads.js';
 
 const N = MAP_W * MAP_H;
 const HOLE_MAX = 60; // unclaimed pockets up to this many tiles inside one player's land are absorbed
@@ -437,12 +438,12 @@ export function updateProduction(state, dt) {
   }
   // --- carts ---
   for (const c of state.carts) {
-    let budget = CART_SPEED * dt;
+    let budget = dt;
     while (c.path.length && budget > 0) {
       const [px, py] = c.path[0];
-      const d = Math.hypot(px - c.x, py - c.y);
-      if (d <= budget) { c.x = px; c.y = py; c.path.shift(); budget -= d; }
-      else { c.face = px >= c.x ? 1 : -1; c.x += (px - c.x) / d * budget; c.y += (py - c.y) / d * budget; budget = 0; }
+      const d = Math.hypot(px - c.x, py - c.y), v = CART_SPEED * speedAt(state.map, c.x, c.y);
+      if (d <= v * budget) { c.x = px; c.y = py; c.path.shift(); budget -= d / v; tread(state, c); }
+      else { c.face = px >= c.x ? 1 : -1; c.x += (px - c.x) / d * v * budget; c.y += (py - c.y) / d * v * budget; budget = 0; tread(state, c); }
     }
     if (c.path.length) continue;
     const home = alive(state, c.from);

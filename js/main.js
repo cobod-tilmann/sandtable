@@ -6,9 +6,10 @@ import * as S from './sim.js';
 import { aiUpdate } from './ai.js';
 import { createRenderer, towersInReach } from './render.js';
 import { attachInput } from './input.js';
+import { planRoad, buildRoad, removeRoad, roadCost, roadProblem } from './roads.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.2.18';
+const VERSION = 'v0.2.19';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { watchman: '💂', villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', marker: '🚩', fishery: '🎣', butcher: '🔪', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
@@ -89,6 +90,7 @@ function onTap(sx, sy) {
     sel.ghost = { tx, ty, ok: !problem, problem };
     return;
   }
+  if (sel.mode === 'road') return roadTap(Math.floor(wx), Math.floor(wy));
   const hit = hitTest(wx, wy);
   let mine = ownUnits();
   const now = performance.now();
@@ -239,6 +241,22 @@ function buildPanel() {
       ],
     }, `place|${sel.placing}|${sel.placed}|${sel.ghost ? sel.ghost.tx + ',' + sel.ghost.ty + sel.ghost.ok : ''}`);
   }
+  if (sel.mode === 'road') {
+    const r = sel.road, n = r.plan && r.plan.tiles ? r.plan.newTiles : 0;
+    const cost = roadCost(Math.max(1, n));
+    const sub = r.erase ? 'Tap road tiles to remove them' : !r.a ? 'Tap where the road should start' : `${n} new tile${n === 1 ? '' : 's'} · ${costText(roadCost(n))} – tap further to extend, then ✓`;
+    return ui.setPanel({ icon: '🛤️', title: r.erase ? 'Remove road' : 'Build road', sub,
+      note: 'On roads units and carts move at full speed; on open ground they are 30% slower. Ground that is walked a lot wears into a dirt path.',
+      buttons: r.erase ? [
+        { icon: '🛤️', label: 'Build', onClick: () => { r.erase = false; } },
+        { icon: '✔︎', label: 'Done', onClick: () => { sel.mode = null; } },
+      ] : [
+        { icon: '✓', label: 'Build', cls: 'ok', cost: n ? costText(roadCost(n)) : '', disabled: !n || !S.canAfford(state, 0, cost), onClick: confirmRoad },
+        { icon: '↩︎', label: 'New start', disabled: !r.a, onClick: () => { r.a = null; r.plan = null; } },
+        { icon: '🧹', label: 'Remove', onClick: () => { r.erase = true; r.a = null; r.plan = null; } },
+        { icon: '✔︎', label: 'Done', onClick: () => { sel.mode = null; } },
+      ] }, `road|${r.erase}|${r.a}|${n}|${S.canAfford(state, 0, cost)}`);
+  }
   if (sel.mode === 'patrol') {
     return ui.setPanel({ icon: '🔁', title: 'Patrol route', sub: sel.patrolFirst ? 'Tap the second Watch Tower (max 20 tiles away)' : 'Tap the first Watch Tower',
       note: 'Watchmen walk between the towers; the land along the way (4 tiles each side) is yours while they patrol.',
@@ -304,6 +322,7 @@ function buildPanel() {
           const any = g.items.some(t => S.canAfford(state, 0, BUILDINGS[t].cost));
           buttons.push({ icon: g.icon, label: g.label, cls: 'group', disabled: !any, onClick: () => { sel.buildGroup = g.id; } });
         }
+        if (!group) buttons.push({ icon: '🛤️', label: 'Roads', cls: 'group', onClick: startRoads });
       }
       if (es.some(u => u.type === 'watchman' && !S.jobOf(state, u))) buttons.push({ icon: '🔁', label: 'Patrol', onClick: () => { sel.selected = new Set(es.filter(u => u.type === 'watchman' && !S.jobOf(state, u)).map(u => u.id)); sel.mode = 'patrol'; sel.patrolFirst = null; } });
       if (es.some(u => UNITS[u.type].military && !S.jobOf(state, u))) buttons.push({ icon: '⚔️', label: 'Attack move', onClick: () => { sel.mode = 'amove'; } });
@@ -390,6 +409,7 @@ function buildPanel() {
   }
   if (own && b.type === 'towncenter') {
     const pl = state.players[0];
+    buttons.push({ icon: '🛤️', label: 'Roads', onClick: startRoads });
     note = `Town: ${pl.residents || 0} residents · taxes +${(pl.taxPerMin || 0).toFixed(0)} ${RES_ICON.gold}/min` + ((pl.short || []).length ? ` · short of ${pl.short.map(n => NEED_ICON[n]).join(' ')}` : '');
   }
   if (own && b.done && def.trains) {
@@ -413,6 +433,30 @@ function taskText(u) {
   if (!t) return 'Idle';
   if (t.k === 'farm') { const f = state.byId.get(t.id); if (f && f.food <= 0 && t.ph === 'work') return 'Sowing the field'; }
   return { move: 'Moving', amove: 'Attack-moving', attack: 'Attacking', gather: `Gathering ${t.res}`, farm: 'Farming', work: 'Working', build: 'Building', repair: 'Repairing', drop: 'Dropping off' }[t.k] || '';
+}
+
+// ---- road tool: tap a start tile, then an end tile; the road follows the cheapest line ----
+function startRoads() { sel.mode = 'road'; sel.road = { a: null, plan: null, erase: false }; sel.placing = null; }
+const ROAD_WHY = { blocked: 'Roads go on open ground – not on buildings, trees or water', territory: 'Roads can only be built in your territory', unreachable: 'No way through your territory to there' };
+function roadTap(tx, ty) {
+  const r = sel.road;
+  if (r.erase) { if (removeRoad(state, 0, tx, ty)) ui.toast('Road removed (half the stone back)'); else ui.toast('Tap a road tile to remove it'); return; }
+  if (!r.a) {
+    const p = state.map.road[ty * MAP_W + tx] ? null : roadProblem(state, 0, tx, ty);
+    if (p) return ui.toast(ROAD_WHY[p]);
+    r.a = [tx, ty]; r.plan = planRoad(state, 0, r.a, r.a); return;
+  }
+  const plan = planRoad(state, 0, r.a, [tx, ty]);
+  if (plan.problem) return ui.toast(ROAD_WHY[plan.problem] || 'Can\'t build a road there');
+  r.plan = plan;
+}
+function confirmRoad() {
+  const r = sel.road;
+  if (!r.plan || !r.plan.tiles) return;
+  const n = buildRoad(state, 0, r.plan.tiles);
+  if (n < r.plan.newTiles) ui.toast(n ? `🛤️ ${n} tiles built – out of stone for the rest` : 'Not enough stone');
+  else ui.toast(n ? `🛤️ ${n} road tile${n === 1 ? '' : 's'} built` : 'Already a road');
+  if (n) { r.a = r.plan.tiles[r.plan.tiles.length - 1]; r.plan = planRoad(state, 0, r.a, r.a); } // carry on from the end
 }
 
 function startPlacing(type) {
@@ -588,6 +632,7 @@ const HELP = `
 <li>A supplier with several linked receivers takes turns delivering to them; if one is full on arrival, the load goes to the storehouse.</li>
 <li><b>Watchmen</b> (Barracks): select them, tap 🔁 Patrol and two Watch Towers up to 20 tiles apart. While they patrol, the land along the route (4 tiles each side) is yours; it lapses 30 s after the last watchman leaves. Buildings keep their own land.</li>
 <li>A <b>Mine</b> (two miners) digs iron, gold or stone within 5 tiles (switch in its panel if several are in reach) – 1.6× faster than villagers. Iron only comes from mines; gold and stone can also be mined by hand. Men-at-Arms and Crossbowmen need 🛠️ tools.</li>
+<li><b>Roads</b> 🛤️ (Town Center or the build menu): tap a start and an end tile, then ✓. Units and carts are 30% slower on open ground and full speed on roads, and they prefer roads. 2 stone per tile. Well-walked ground wears into a dirt path that shows where your people go.</li>
 <li><b>Fish or meat</b> 🐟🥩: Citizens and Patricians need it. A Fishery at a lake sends its fisher out by boat (fished spots recover slowly); a Sheep Farm switched to "For: butcher" supplies a Butcher, which makes meat.</li>
 <li><b>Townhouses</b>: Citizen houses upgrade when you have 🧶 cloth (Sheep Farm → Weaver), a ⛪ Chapel within 10 tiles, plus 40 wood and 2 tools. Patricians pay the most taxes.</li>
 <li>💤 jumps to idle villagers, ⚔️ selects your army, 🏰 your Town Center.</li>

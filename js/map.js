@@ -26,6 +26,8 @@ export function newMap() {
     block: new Uint8Array(n),   // 1 = non-walkable building
     occ: new Int32Array(n),     // building id on tile (0 = none)
     fish: new Uint8Array(n),    // fish in water tiles (see economy.js)
+    road: new Uint8Array(n),    // 1 + owner = road tile (see roads.js)
+    wear: new Uint8Array(n),    // trodden ground, cosmetic (see roads.js)
   };
 }
 

@@ -1,6 +1,7 @@
 // Canvas rendering: terrain (pre-baked), buildings, units, fog, overlays and minimap.
 import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, R, PLAYER_COLORS, HOUSE_TIERS, RES_ICON } from './config.js';
 import { idx } from './map.js';
+import { wearLevel } from './roads.js';
 import { isVisibleTo0, maxHp, centerOf, jobOf } from './sim.js';
 import { houseInfo, supplierCandidates, linkedSuppliers, routesOf, outputOf, inputsOf, nearestStore } from './economy.js';
 
@@ -16,6 +17,13 @@ export function createRenderer(canvas, mini) {
   fog.width = MAP_W; fog.height = MAP_H;
   const fctx = fog.getContext('2d');
   const fogImg = fctx.createImageData(MAP_W, MAP_H);
+  // trodden ground: WS px per tile, drawn smoothed over the terrain so worn tiles join into paths
+  const WS = 6;
+  const wearCv = document.createElement('canvas');
+  wearCv.width = MAP_W * WS; wearCv.height = MAP_H * WS;
+  const wctx = wearCv.getContext('2d');
+  const wearImg = wctx.createImageData(MAP_W * WS, MAP_H * WS);
+  let wearDirty = true, wearAt = 0;
   const miniBase = document.createElement('canvas');
   miniBase.width = MAP_W; miniBase.height = MAP_H;
   const mbctx = miniBase.getContext('2d');
@@ -48,6 +56,7 @@ export function createRenderer(canvas, mini) {
     // grass tufts
     tctx.fillStyle = 'rgba(40,70,20,0.25)';
     for (let k = 0; k < 3; k++) { const a = hash(x, y, k + 1), b = hash(x, y, k + 9); tctx.fillRect(px + a * 28, py + b * 28, 2, 3); }
+    if (map.road && map.road[i]) { drawRoad(map, x, y, px, py); return; }
     const t = map.res[i];
     if (t === R.TREE) {
       tctx.fillStyle = 'rgba(0,0,0,0.22)'; ellipse(tctx, px + 17, py + 26, 11, 4);
@@ -71,13 +80,68 @@ export function createRenderer(canvas, mini) {
     }
   }
 
+  // road tile: gravel bed with cobbles, joined to neighbouring road tiles
+  function drawRoad(map, x, y, px, py) {
+    const at = (dx, dy) => { const nx = x + dx, ny = y + dy; return nx >= 0 && ny >= 0 && nx < MAP_W && ny < MAP_H && map.road[ny * MAP_W + nx]; };
+    const c = TILE / 2, w = 11, e = 3;
+    const parts = [[c - w, c - w, 2 * w, 2 * w]];
+    if (at(0, -1)) parts.push([c - w, 0, 2 * w, c]);
+    if (at(0, 1)) parts.push([c - w, c, 2 * w, c]);
+    if (at(-1, 0)) parts.push([0, c - w, c, 2 * w]);
+    if (at(1, 0)) parts.push([c, c - w, c, 2 * w]);
+    tctx.fillStyle = '#7d6a4c'; for (const [a, b, ww, hh] of parts) tctx.fillRect(px + a, py + b, ww, hh);
+    // lighter surface, inset except where it runs on into the next tile
+    const inset = (lo, len) => [lo === 0 ? 0 : lo + e / 2, (lo + len >= TILE ? TILE : lo + len - e / 2) - (lo === 0 ? 0 : lo + e / 2)];
+    tctx.fillStyle = '#b9a47c';
+    for (const [a, b, ww, hh] of parts) { const [x0, wx] = inset(a, ww), [y0, hy] = inset(b, hh); tctx.fillRect(px + x0, py + y0, wx, hy); }
+    tctx.fillStyle = 'rgba(90,72,48,0.45)';
+    for (let k = 0; k < 7; k++) { const a = hash(x, y, k + 51), b = hash(x, y, k + 61); const cx = px + c - w + 3 + a * (2 * w - 6), cy = py + c - w + 3 + b * (2 * w - 6); tctx.fillRect(cx, cy, 3, 2); }
+  }
+
   function rebuildTerrain(state) {
+    wearDirty = true;
     for (let y = 0; y < MAP_H; y++) for (let x = 0; x < MAP_W; x++) drawTile(state.map, x, y);
     rebuildMiniBase(state);
   }
 
+  // each worn tile adds a soft round blob (gaussian falloff from its centre); neighbouring blobs join into a path
+  const WK = [];                                   // weights: [subpixel][3x3 neighbour]
+  for (let sy = 0; sy < WS; sy++) for (let sx = 0; sx < WS; sx++) {
+    const k = [];
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const ox = (sx + 0.5) / WS - 0.5 - dx, oy = (sy + 0.5) / WS - 0.5 - dy;
+      k.push(Math.exp(-(ox * ox + oy * oy) / (2 * 0.5 * 0.5)));
+    }
+    WK.push(k);
+  }
+  function updateWearImage(state) {
+    const w = state.map.wear, d = wearImg.data, row = MAP_W * WS;
+    const A = new Float32Array(MAP_W * MAP_H);
+    for (let i = 0; i < A.length; i++) { const lv = wearLevel(w[i]); A[i] = lv >= 2 ? Math.min(0.62, (lv - 1) * 0.11) : 0; }
+    for (let ty = 0; ty < MAP_H; ty++) for (let tx = 0; tx < MAP_W; tx++) {
+      let any = false;
+      for (let dy = -1; dy <= 1 && !any; dy++) for (let dx = -1; dx <= 1; dx++) { const x = tx + dx, y = ty + dy; if (x >= 0 && y >= 0 && x < MAP_W && y < MAP_H && A[y * MAP_W + x]) { any = true; break; } }
+      for (let sy = 0; sy < WS; sy++) for (let sx = 0; sx < WS; sx++) {
+        const px = tx * WS + sx, py = ty * WS + sy, o = (py * row + px) * 4;
+        if (!any) { d[o + 3] = 0; continue; }
+        const k = WK[sy * WS + sx];
+        let a = 0, j = 0;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++, j++) {
+          const x = tx + dx, y = ty + dy;
+          if (x >= 0 && y >= 0 && x < MAP_W && y < MAP_H) a = Math.max(a, A[y * MAP_W + x] * k[j]);
+        }
+        const n = hash(px, py, 7);                     // grain
+        d[o] = 146 - n * 22; d[o + 1] = 114 - n * 18; d[o + 2] = 74 - n * 12;
+        d[o + 3] = Math.min(255, a * (0.8 + n * 0.4) * 255 * 1.15);
+      }
+    }
+    wctx.putImageData(wearImg, 0, 0);
+    wearDirty = false;
+  }
+
   function refreshDirty(state) {
     if (!state.dirtyTiles.length) return;
+    wearDirty = true;
     for (const i of state.dirtyTiles) drawTile(state.map, i % MAP_W, (i / MAP_W) | 0);
     state.dirtyTiles.length = 0;
     rebuildMiniBase(state);
@@ -93,6 +157,7 @@ export function createRenderer(canvas, mini) {
       else if (m.res[i] === R.STONE) c = [170, 170, 175];
       else if (m.res[i] === R.BERRY) c = [190, 50, 70];
       else if (m.res[i] === R.IRON) c = [130, 80, 65];
+      else if (m.road && m.road[i]) c = [190, 170, 125];
       d[i * 4] = c[0]; d[i * 4 + 1] = c[1]; d[i * 4 + 2] = c[2]; d[i * 4 + 3] = 255;
     }
     mbctx.putImageData(miniImg, 0, 0);
@@ -123,6 +188,9 @@ export function createRenderer(canvas, mini) {
     const sx = Math.max(0, cam.x), sy = Math.max(0, cam.y);
     const sw = Math.min(terrain.width - sx, vw + 2), sh = Math.min(terrain.height - sy, vh + 2);
     if (sw > 0 && sh > 0) ctx.drawImage(terrain, sx, sy, sw, sh, sx, sy, sw, sh);
+    if (wearDirty && now - (wearAt || 0) > 500) { wearAt = now; updateWearImage(state); }
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(wearCv, 0, 0, MAP_W * WS, MAP_H * WS, 0, 0, MAP_W * TILE, MAP_H * TILE);
     const inView = (x, y, m = 64) => x > cam.x - m && y > cam.y - m && x < cam.x + vw + m && y < cam.y + vh + m;
 
     const sel = ui.selected;
@@ -170,7 +238,8 @@ export function createRenderer(canvas, mini) {
     // fog (soft, via bilinear upscaling of a 1px-per-tile canvas)
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(fog, 0, 0, MAP_W, MAP_H, 0, 0, MAP_W * TILE, MAP_H * TILE);
-    drawTerritory(ctx, state, cam, vw, vh, !!ui.placing); // on top of the fog so the border stays readable
+    drawTerritory(ctx, state, cam, vw, vh, !!ui.placing || ui.mode === 'road'); // on top of the fog so the border stays readable
+    if (ui.mode === 'road' && ui.road) roadPreview(ctx, state, ui.road, now);
     ctx.fillStyle = '#0b0d12'; // map border
     // health bars (above fog for own and visible)
     for (const e of [...bs, ...us]) {
@@ -362,6 +431,18 @@ function workRadius(c, state, b) {
     if (x < 0 || y < 0 || x >= MAP_W || y >= MAP_H) continue;
     if (Math.hypot(x + 0.5 - cx, y + 0.5 - cy) > g.radius || !g.codes.includes(state.map.res[y * MAP_W + x]) || !state.explored[y * MAP_W + x]) continue;
     c.strokeRect(x * TILE + 2, y * TILE + 2, TILE - 4, TILE - 4);
+  }
+}
+// road tool: planned tiles (new = bright, existing road = faint) and the start marker
+function roadPreview(c, state, r, now) {
+  if (r.plan && r.plan.tiles) for (const [x, y] of r.plan.tiles) {
+    const old = state.map.road[y * MAP_W + x];
+    c.fillStyle = old ? 'rgba(255,255,255,0.15)' : `rgba(255,236,170,${0.45 + 0.15 * Math.sin(now / 250)})`;
+    c.fillRect(x * TILE + 2, y * TILE + 2, TILE - 4, TILE - 4);
+  }
+  if (r.a) {
+    c.strokeStyle = '#fff'; c.lineWidth = 2.5;
+    c.strokeRect(r.a[0] * TILE + 1.5, r.a[1] * TILE + 1.5, TILE - 3, TILE - 3);
   }
 }
 // fishery reach: circle + water tiles shaded by how much fish they hold

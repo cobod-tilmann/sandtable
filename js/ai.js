@@ -2,6 +2,7 @@
 import { UNITS, BUILDINGS, POP_MAX } from './config.js';
 import { TC_POS, findNearestResource } from './map.js';
 import { setRaise } from './economy.js';
+import { aiPave } from './roads.js';
 import { activeWorkers, workerSlots, cmdWork, cmdSetCrop, atPeace, cmdRepair, cmdTrain, cmdPlaceBuilding, cmdGather, cmdFarm, cmdMove, canPlace, canAfford, centerOf, distToRect, rectOf } from './sim.js';
 
 const SHARE = { food: 0.5, wood: 0.32, gold: 0.18 };
@@ -36,6 +37,8 @@ export function aiUpdate(state, p, dt) {
   if (ai.t > 0 || state.winner >= 0) return;
   ai.t = 1;
   think(state, p, ai);
+  ai.paveT = (ai.paveT || 0) + 1;
+  if (ai.paveT >= 10) { ai.paveT = 0; aiPave(state, p); }
 }
 
 function think(state, p, ai) {

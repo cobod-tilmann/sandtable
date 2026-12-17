@@ -1,5 +1,6 @@
 // A* pathfinding on the tile grid (8 directions, no corner cutting).
-import { MAP_W, MAP_H } from './config.js';
+import { MAP_W, MAP_H, ROAD } from './config.js';
+const OFFROAD_COST = 1 / ROAD.offroad;
 import { passable, inBounds } from './map.js';
 
 const N = MAP_W * MAP_H;
@@ -94,7 +95,7 @@ export function findPath(map, sx, sy, goal) {
       if (dx && dy && (!passable(map, cx + dx, cy) || !passable(map, cx, cy + dy))) continue;
       const n = ny * MAP_W + nx;
       if (closed[n] === gen) continue;
-      const ng = g[cur] + cost;
+      const ng = g[cur] + cost * (map.road && !map.road[n] ? OFFROAD_COST : 1); // roads are faster
       if (stamp[n] === gen && ng >= g[n]) continue;
       stamp[n] = gen; g[n] = ng; came[n] = cur;
       f[n] = ng + rectDist(nx, ny, goal) * 1.001;

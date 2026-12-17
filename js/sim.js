@@ -3,6 +3,7 @@
 import { PATROL, JOBS, HUT_BUFFER, IN_CAP, GOALS, MAP_W, MAP_H, UNITS, BUILDINGS, TILE_RES, R, CARRY, FARM_RATE, START_RES, POP_MAX, INTERACT, HELP_RADIUS, RES_TYPES } from './config.js';
 import { generateMap, passable, idx, inBounds, TC_POS, findNearestResource } from './map.js';
 import { findPath } from './path.js';
+import { speedAt, tread, updateWear, clearRoadUnder, ensureRoadLayers } from './roads.js';
 import { updateEconomy, updateProduction, computeTerritory, inTerritory, initHouse, autoLink, deliveryTarget, receive, resourceInRadius, digCode, DIG_GOOD } from './economy.js';
 
 const SAVE_VERSION = 2;
@@ -38,11 +39,14 @@ export function newGame(seed = (Math.random() * 1e9) | 0, { aiMode = 'aggressive
   return state;
 }
 
+// the state being updated (movement helpers use it for road speed and path wear)
+let state0 = null;
+
 export function serialize(state) {
   const m = state.map;
   return JSON.stringify({
     ...state, byId: undefined, events: [], dirtyTiles: [], visible: undefined, territory: undefined, territoryDirty: true,
-    map: { terrain: Array.from(m.terrain), res: Array.from(m.res), amt: Array.from(m.amt), fish: Array.from(m.fish || []) },
+    map: { terrain: Array.from(m.terrain), res: Array.from(m.res), amt: Array.from(m.amt), fish: Array.from(m.fish || []), road: Array.from(m.road), wear: Array.from(m.wear) },
     explored: Array.from(state.explored),
   });
 }
@@ -57,7 +61,9 @@ export function deserialize(json) {
     terrain: Uint8Array.from(d.map.terrain), res: Uint8Array.from(d.map.res), amt: Uint16Array.from(d.map.amt),
     block: new Uint8Array(n), occ: new Int32Array(n),
     fish: d.map.fish && d.map.fish.length ? Uint8Array.from(d.map.fish) : Uint8Array.from(d.map.terrain, t => t === 1 ? 20 : 0),
+    road: d.map.road ? Uint8Array.from(d.map.road) : undefined, wear: d.map.wear ? Uint8Array.from(d.map.wear) : undefined,
   };
+  ensureRoadLayers(d.map);
   d.explored = Uint8Array.from(d.explored);
   d.visible = new Uint8Array(n);
   d.byId = new Map();
@@ -116,6 +122,7 @@ export function addBuilding(state, type, owner, tx, ty, done = false) {
   }
   state.ents.push(b); state.byId.set(b.id, b);
   markFootprint(state, b, true);
+  clearRoadUnder(state, b);
   // push units out of the footprint
   if (!def.walkable) for (const u of state.ents) if (u.kind === 'u' && inRect(u.x, u.y, rectOf(b))) {
     const t = nearestFreeTile(state.map, Math.floor(u.x), Math.floor(u.y));
@@ -464,6 +471,7 @@ export function cmdAttack(state, ids, tid) {
 
 export function update(state, dt) {
   if (state.winner >= 0) return;
+  state0 = state;
   state.time += dt;
   for (const e of state.ents) {
     if (e.dead) continue;
@@ -473,6 +481,7 @@ export function update(state, dt) {
   updateProjectiles(state, dt);
   updateEconomy(state, dt);
   updateProduction(state, dt);
+  updateWear(state, dt);
   if (state.ents.some(e => e.dead)) {
     state.ents = state.ents.filter(e => { if (e.dead) state.byId.delete(e.id); return !e.dead; });
     recountPop(state);
@@ -546,9 +555,9 @@ function approach(state, u, rect, range, dt, moving = false) {
 function stepTowards(u, x, y, dt) {
   u.moving = true;
   const dx = x - u.x, dy = y - u.y, d = Math.hypot(dx, dy);
-  const s = UNITS[u.type].speed * dt;
-  if (d <= s) { u.x = x; u.y = y; return true; }
-  u.x += dx / d * s; u.y += dy / d * s;
+  const s = UNITS[u.type].speed * speedAt(state0.map, u.x, u.y) * dt;
+  if (d <= s) { u.x = x; u.y = y; tread(state0, u); return true; }
+  u.x += dx / d * s; u.y += dy / d * s; tread(state0, u);
   if (Math.abs(dx) > 0.01) u.face = dx > 0 ? 1 : -1;
   return false;
 }
@@ -558,8 +567,8 @@ function followPath(u, dt) {
   while (u.path.length && budget > 0) {
     const [px, py] = u.path[0];
     const d = Math.hypot(px - u.x, py - u.y);
-    const s = UNITS[u.type].speed * budget;
-    if (d <= s) { u.x = px; u.y = py; u.path.shift(); budget -= d / UNITS[u.type].speed; }
+    const v = UNITS[u.type].speed * speedAt(state0.map, u.x, u.y), s = v * budget;
+    if (d <= s) { u.x = px; u.y = py; u.path.shift(); budget -= d / v; tread(state0, u); }
     else { stepTowards(u, px, py, budget); budget = 0; }
   }
   u.moving = true;
