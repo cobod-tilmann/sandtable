@@ -25,6 +25,7 @@ export function createRenderer(canvas, mini) {
   function resize() {
     dpr = Math.min(window.devicePixelRatio || 1, 2);
     W = canvas.clientWidth; H = canvas.clientHeight;
+    warm = null;
     canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
     const mw = mini.clientWidth;
     mini.width = Math.round(mw * dpr); mini.height = Math.round(mw * dpr);
@@ -107,7 +108,11 @@ export function createRenderer(canvas, mini) {
   }
 
   // ---- main draw ----
+  // true if the canvas' on-screen size no longer matches its drawing buffer
+  const sizeChanged = () => canvas.clientWidth !== W || canvas.clientHeight !== H || Math.min(window.devicePixelRatio || 1, 2) !== dpr;
+
   function draw(state, cam, ui, now) {
+    if (sizeChanged()) resize();
     refreshDirty(state);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = '#0b0d12'; ctx.fillRect(0, 0, W, H);
@@ -189,6 +194,7 @@ export function createRenderer(canvas, mini) {
       if (b && b.kind === 'b' && b.rally) flag(ctx, b.rally.x * TILE, b.rally.y * TILE);
     }
     // placement ghost
+    if (ui.placing === 'tower' && ui.ghost) towerReach(ctx, state, ui.ghost);
     if (ui.placing && ui.ghost) {
       const def = BUILDINGS[ui.placing];
       ctx.globalAlpha = 0.55;
@@ -289,6 +295,26 @@ function drawRoutes(c, state, ui, now) {
     const hx = bx - Math.cos(ang) * 16, hy = by - Math.sin(ang) * 16;
     c.beginPath(); c.moveTo(hx + Math.cos(ang) * 8, hy + Math.sin(ang) * 8); c.lineTo(hx + Math.cos(ang + 2.5) * 8, hy + Math.sin(ang + 2.5) * 8); c.lineTo(hx + Math.cos(ang - 2.5) * 8, hy + Math.sin(ang - 2.5) * 8); c.fill();
     if (len < 1) continue;
+  }
+}
+// While placing a Watch Tower: patrol range (20 tiles) and lines to the other towers –
+// green = a patrol between them is possible, red = too far.
+export function towersInReach(state, gx, gy) {
+  return state.ents.filter(e => e.type === 'tower' && e.owner === 0 && !e.dead)
+    .map(t => ({ t, d: Math.hypot(t.tx - gx, t.ty - gy) }));
+}
+function towerReach(c, state, g) {
+  const cx = (g.tx + 0.5) * TILE, cy = (g.ty + 0.5) * TILE;
+  c.strokeStyle = 'rgba(150,200,255,0.8)'; c.lineWidth = 2; c.setLineDash([6, 6]);
+  c.beginPath(); c.arc(cx, cy, 20 * TILE, 0, Math.PI * 2); c.stroke(); c.setLineDash([]);
+  for (const { t, d } of towersInReach(state, g.tx, g.ty)) {
+    if (d > 32) continue;
+    const ok = d <= 20;
+    c.strokeStyle = ok ? 'rgba(110,230,110,0.95)' : 'rgba(240,90,70,0.8)'; c.lineWidth = 3; c.setLineDash(ok ? [] : [4, 6]);
+    c.beginPath(); c.moveTo(cx, cy); c.lineTo((t.tx + 0.5) * TILE, (t.ty + 0.5) * TILE); c.stroke(); c.setLineDash([]);
+    c.fillStyle = ok ? 'rgba(110,230,110,0.95)' : 'rgba(240,90,70,0.9)';
+    c.font = 'bold 12px -apple-system, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillText(`${Math.round(d)}`, (cx + (t.tx + 0.5) * TILE) / 2, (cy + (t.ty + 0.5) * TILE) / 2 - 8);
   }
 }
 function patrolLine(c, state, aId, bId, now) {

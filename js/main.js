@@ -4,11 +4,11 @@ import { houseInfo, inputsOf, outputOf, supplierCandidates, linkedSuppliers, tog
 import { idx } from './map.js';
 import * as S from './sim.js';
 import { aiUpdate } from './ai.js';
-import { createRenderer } from './render.js';
+import { createRenderer, towersInReach } from './render.js';
 import { attachInput } from './input.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.2.12';
+const VERSION = 'v0.2.13';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { watchman: '💂', villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', marker: '🚩', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
@@ -227,6 +227,10 @@ function buildPanel() {
     const def = BUILDINGS[sel.placing];
     return ui.setPanel({
       icon: ICON[sel.placing], title: 'Place ' + def.name + (sel.placed ? ` (${sel.placed} placed)` : ''),
+      note: sel.placing === 'tower' && sel.ghost ? (() => {
+        const near = towersInReach(state, sel.ghost.tx, sel.ghost.ty).filter(x => x.d <= 20).length;
+        return near ? `💂 Can patrol to ${near} tower${near > 1 ? 's' : ''} (green lines, max 20 tiles)` : '💂 No other tower within 20 tiles – watchmen can\'t patrol from here yet';
+      })() : undefined,
       sub: sel.ghost ? (sel.ghost.ok ? 'Tap ✓ to build here, or tap elsewhere' : sel.ghost.problem === 'territory' ? (BUILDINGS[sel.placing].nearTerritory ? 'A Boundary Post must be next to your territory' : 'Outside your territory (dashed line) – tap inside it') : sel.ghost.problem === 'nodeposit' ? 'A Mine must touch an iron, gold or stone deposit' : sel.ghost.problem === 'notrees' ? 'A Lumberjack Hut needs trees within 6 tiles' : 'Can\'t build here – tap another spot') : (sel.placed ? 'Tap the map to place another, or Done' : 'Tap the map where it should go'),
       buttons: [
         { icon: '✓', label: 'Build', cls: 'ok', disabled: !(sel.ghost && sel.ghost.ok), onClick: confirmPlace },
