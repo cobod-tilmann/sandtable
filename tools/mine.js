@@ -1,8 +1,8 @@
-// Mine test: digs gold/stone/iron it touches, faster than hand mining; switching between deposits.
+// Mine test: digs gold/stone/iron it in reach, faster than hand mining; switching between deposits.
 import { newGame, update, addBuilding, spawnUnit, cmdWork, cmdGather, canPlace, placeProblem } from '../js/sim.js';
 import { computeTerritory } from '../js/economy.js';
 import { findNearestResource } from '../js/map.js';
-import { touchingDeposits, setDig, outputOf, DIG_GOOD } from '../js/economy.js';
+import { depositsInRadius, setDig, outputOf, DIG_GOOD } from '../js/economy.js';
 import { R } from '../js/config.js';
 const setup = () => { const s = newGame(31, { aiMode: 'friendly' }); s.explored.fill(1); s.noTerritory = true; return s; };
 const run = (s, sec) => { for (let t = 0; t < sec; t += 0.05) update(s, 0.05); };
@@ -24,12 +24,12 @@ for (const res of ['gold', 'stone']) {
   const st = addBuilding(s, 'storehouse', 0, mx, my, true);
   const v = spawnUnit(s, 'villager', 0, mx + 2.5, my + 2.5), v2 = spawnUnit(s, 'villager', 0, mx + 2.8, my + 2.5); cmdGather(s, [v.id, v2.id], dep.tx, dep.ty);
   const h0 = s.players[0].res[res]; run(s, 180);
-  console.log(`${res} in 3 min: mine with 2 miners ${byMine | 0} vs 2 villagers by hand ${(s.players[0].res[res] - h0) | 0} | mine digs ${outputOf(mine)}, touches ${touchingDeposits(s, mine).map(c => DIG_GOOD[c]).join('+') || '(other game)'}`);
+  console.log(`${res} in 3 min: mine with 2 miners ${byMine | 0} vs 2 villagers by hand ${(s.players[0].res[res] - h0) | 0} | mine digs ${outputOf(mine)}, in reach ${depositsInRadius(s, mine).map(c => DIG_GOOD[c]).join('+') || '(other game)'}`);
 }
 const s = setup(); const tc = s.ents.find(e => e.type === 'towncenter' && e.owner === 0);
 let g = null; for (let y = 20; y < 44 && !g; y++) for (let x = 20; x < 44 && !g; x++) if (canPlace(s, 'house', x, y, 0, { gap: 2 })) g = [x, y];
 console.log('mine on bare grass ->', placeProblem(s, 'ironmine', g[0], g[1], 0));
-// switching: a mine touching gold and stone (deposits placed by hand next to it)
+// switching: a mine with gold and stone in reach (deposits placed by hand next to it)
 {
   const s2 = setup();
   const [x, y] = g;
@@ -40,7 +40,7 @@ console.log('mine on bare grass ->', placeProblem(s, 'ironmine', g[0], g[1], 0))
   addBuilding(s2, 'storehouse', 0, near[0], near[1], true);
   const w = spawnUnit(s2, 'villager', 0, x + 0.5, y + 2.5); cmdWork(s2, [w.id], m.id);
   run(s2, 1);
-  console.log('touches', touchingDeposits(s2, m).map(c => DIG_GOOD[c]).join(' + '), '| digs', outputOf(m));
+  console.log('in reach', depositsInRadius(s2, m).map(c => DIG_GOOD[c]).join(' + '), '| digs', outputOf(m));
   setDig(s2, m, R.STONE); const st0 = s2.players[0].res.stone; run(s2, 30);
   console.log('switched to stone: +', (s2.players[0].res.stone - st0) | 0, 'stone in 30 s');
 }

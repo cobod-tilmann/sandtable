@@ -3,7 +3,7 @@
 import { PATROL, JOBS, HUT_BUFFER, IN_CAP, GOALS, MAP_W, MAP_H, UNITS, BUILDINGS, TILE_RES, R, CARRY, FARM_RATE, START_RES, POP_MAX, INTERACT, HELP_RADIUS, RES_TYPES } from './config.js';
 import { generateMap, passable, idx, inBounds, TC_POS, findNearestResource } from './map.js';
 import { findPath } from './path.js';
-import { updateEconomy, updateProduction, computeTerritory, inTerritory, initHouse, autoLink, deliveryTarget, receive, resourceInRadius } from './economy.js';
+import { updateEconomy, updateProduction, computeTerritory, inTerritory, initHouse, autoLink, deliveryTarget, receive, resourceInRadius, digCode, DIG_GOOD } from './economy.js';
 
 const SAVE_VERSION = 2;
 
@@ -189,10 +189,8 @@ export function canPlace(state, type, tx, ty, owner, opts = {}) { return !placeP
 // null if the building can go there, otherwise 'blocked' | 'territory'
 export function placeProblem(state, type, tx, ty, owner, opts = {}) {
   if (!canPlaceTiles(state, type, tx, ty, opts)) return 'blocked';
-  const mine = BUILDINGS[type].prod && BUILDINGS[type].prod.mine;
-  if (mine && !mine.some(code => touchesRes(state, tx, ty, BUILDINGS[type].size, code))) return 'nodeposit';
   const gather = BUILDINGS[type].gather;
-  if (gather && !resourceInRadius(state, { tx, ty, size: BUILDINGS[type].size }, gather.code, gather.radius)) return 'notrees';
+  if (gather && !gather.codes.some(code => resourceInRadius(state, { tx, ty, size: BUILDINGS[type].size }, code, gather.radius))) return gather.codes.includes(R.TREE) ? 'notrees' : 'nodeposit';
   if (!inTerritory(state, type, tx, ty, owner)) return 'territory';
   return null;
 }
@@ -222,7 +220,7 @@ function canPlaceTiles(state, type, tx, ty, { gap = 0, needExplored = false } = 
 export function cmdPlaceBuilding(state, owner, type, tx, ty, builderIds, { queue = false } = {}) {
   const def = BUILDINGS[type];
   const problem = placeProblem(state, type, tx, ty, owner, { needExplored: owner === 0 });
-  if (problem) return { ok: false, reason: problem === 'territory' ? 'Outside your territory' : problem === 'nodeposit' ? 'A Mine must touch an iron, gold or stone deposit' : problem === 'notrees' ? 'No trees within 6 tiles' : 'Cannot build there' };
+  if (problem) return { ok: false, reason: problem === 'territory' ? 'Outside your territory' : problem === 'nodeposit' ? 'A Mine needs iron, gold or stone within 5 tiles' : problem === 'notrees' ? 'No trees within 6 tiles' : 'Cannot build there' };
   if (!canAfford(state, owner, def.cost)) return { ok: false, reason: 'Not enough ' + missing(state, owner, def.cost).join(' & ') };
   pay(state, owner, def.cost);
   const b = addBuilding(state, type, owner, tx, ty, false);
@@ -838,16 +836,17 @@ function doWork(state, u, t, dt) {
   u.face = b.tx + b.size / 2 >= u.x ? 1 : -1;
 }
 
-// Loggers: fell trees within the hut's radius, carry the wood to the hut.
+// Loggers / miners: work resource tiles within the hut's radius, carry the goods to the hut.
 function doGatherJob(state, u, t, b, dt) {
   const g = BUILDINGS[b.type].gather;
+  const code = digCode(state, b), res = DIG_GOOD[code];
   const map = state.map;
   const [hx, hy] = centerOf(b);
-  if (u.carry.res !== g.res) u.carry = { res: g.res, n: 0 };
+  if (u.carry.res !== res) u.carry = { res, n: 0 };
   if (t.ph === 'go' || t.ph === 'work') t.ph = 'seek';
   if (t.ph === 'seek') {
     if (u.carry.n >= g.carry) { t.ph = 'return'; return; }
-    const tree = findNearestResource(map, u.x, u.y, g.res, g.radius * 2, (x, y) => Math.hypot(x + 0.5 - hx, y + 0.5 - hy) > g.radius);
+    const tree = findNearestResource(map, u.x, u.y, res, g.radius * 2, (x, y) => Math.hypot(x + 0.5 - hx, y + 0.5 - hy) > g.radius);
     if (!tree) { t.ph = u.carry.n ? 'return' : 'wait'; return; }
     t.tx = tree.tx; t.ty = tree.ty; t.ph = 'walk'; u.path = null;
     return;
@@ -861,7 +860,7 @@ function doGatherJob(state, u, t, b, dt) {
   }
   if (t.ph === 'walk' || t.ph === 'chop') {
     const i = idx(t.tx, t.ty);
-    if (map.res[i] !== g.code) { t.ph = 'seek'; return; }
+    if (map.res[i] !== code) { t.ph = 'seek'; return; }
     if (t.ph === 'walk') {
       const r = approach(state, u, { x: t.tx, y: t.ty, w: 1, h: 1 }, INTERACT, dt);
       if (r === 'arrived') t.ph = 'chop'; else if (r === 'fail') t.ph = 'seek';
@@ -869,7 +868,7 @@ function doGatherJob(state, u, t, b, dt) {
     }
     u.working = true;
     u.face = t.tx + 0.5 >= u.x ? 1 : -1;
-    u.acc += TILE_RES[g.code].rate * g.rateMul * dt;
+    u.acc += TILE_RES[code].rate * g.rateMul * dt;
     while (u.acc >= 1 && map.amt[i] > 0 && u.carry.n < g.carry) { u.acc -= 1; map.amt[i]--; u.carry.n++; }
     if (map.amt[i] <= 0) { map.res[i] = R.NONE; map.amt[i] = 0; state.dirtyTiles.push(i); t.ph = 'seek'; }
     if (u.carry.n >= g.carry) { t.ph = 'return'; u.path = null; }

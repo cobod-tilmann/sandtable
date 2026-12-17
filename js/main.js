@@ -1,6 +1,6 @@
 // Entry point: game loop, camera, selection & command handling, save/load, menus.
 import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, BUILD_MENU, TILE_RES, PLAYER_COLORS, HOUSE_TIERS, GOALS, RES_ICON, JOBS, BUILD_GROUPS } from './config.js';
-import { houseInfo, inputsOf, outputOf, supplierCandidates, linkedSuppliers, toggleRoute, routesOf, corridorsOf, touchingDeposits, setDig, DIG_GOOD } from './economy.js';
+import { houseInfo, inputsOf, outputOf, supplierCandidates, linkedSuppliers, toggleRoute, routesOf, corridorsOf, depositsInRadius, setDig, DIG_GOOD } from './economy.js';
 import { idx } from './map.js';
 import * as S from './sim.js';
 import { aiUpdate } from './ai.js';
@@ -8,7 +8,7 @@ import { createRenderer, towersInReach } from './render.js';
 import { attachInput } from './input.js';
 import { initUI, costText } from './ui.js';
 
-const VERSION = 'v0.2.14';
+const VERSION = 'v0.2.15';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { watchman: '💂', villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', marker: '🚩', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
@@ -232,7 +232,7 @@ function buildPanel() {
         const near = towersInReach(state, sel.ghost.tx, sel.ghost.ty).filter(x => x.d <= 20).length;
         return near ? `💂 Can patrol to ${near} tower${near > 1 ? 's' : ''} (green lines, max 20 tiles)` : '💂 No other tower within 20 tiles – watchmen can\'t patrol from here yet';
       })() : undefined,
-      sub: sel.ghost ? (sel.ghost.ok ? 'Tap ✓ to build here, or tap elsewhere' : sel.ghost.problem === 'territory' ? (BUILDINGS[sel.placing].nearTerritory ? 'A Boundary Post must be next to your territory' : 'Outside your territory (dashed line) – tap inside it') : sel.ghost.problem === 'nodeposit' ? 'A Mine must touch an iron, gold or stone deposit' : sel.ghost.problem === 'notrees' ? 'A Lumberjack Hut needs trees within 6 tiles' : 'Can\'t build here – tap another spot') : (sel.placed ? 'Tap the map to place another, or Done' : 'Tap the map where it should go'),
+      sub: sel.ghost ? (sel.ghost.ok ? 'Tap ✓ to build here, or tap elsewhere' : sel.ghost.problem === 'territory' ? (BUILDINGS[sel.placing].nearTerritory ? 'A Boundary Post must be next to your territory' : 'Outside your territory (dashed line) – tap inside it') : sel.ghost.problem === 'nodeposit' ? 'A Mine needs iron, gold or stone within 5 tiles (circle)' : sel.ghost.problem === 'notrees' ? 'A Lumberjack Hut needs trees within 6 tiles' : 'Can\'t build here – tap another spot') : (sel.placed ? 'Tap the map to place another, or Done' : 'Tap the map where it should go'),
       buttons: [
         { icon: '✓', label: 'Build', cls: 'ok', disabled: !(sel.ghost && sel.ghost.ok), onClick: confirmPlace },
         { icon: sel.placed ? '✔︎' : '✕', label: sel.placed ? 'Done' : 'Cancel', onClick: () => { sel.placing = null; sel.ghost = null; } },
@@ -350,25 +350,25 @@ function buildPanel() {
       onClick: () => { const n = S.cmdSetResow(state, b.id, !on); ui.toast(`🌾 Auto-resow ${!on ? 'on' : 'off'}${n > 1 ? ` for ${n} connected fields` : ''}`); } });
   }
   if (own && b.done && def.prod) {
-    const outText = def.prod.mine ? '1' + RES_ICON[outputOf(b)] : Object.entries(def.prod.out).map(([k, v]) => v + RES_ICON[k]).join('');
+    const outText = def.gather ? '1' + RES_ICON[outputOf(b)] : Object.entries(def.prod.out).map(([k, v]) => v + RES_ICON[k]).join('');
     const recipe = `${Object.entries(def.prod.in).map(([k, v]) => v + RES_ICON[k]).join(' + ')} → ${outText} every ${def.prod.time}s`;
-    if (def.prod.mine) {
+    if (def.gather && def.gather.codes.length > 1) {
       title = `Mine (${outputOf(b)})`;
-      const kinds = touchingDeposits(state, b);
+      const kinds = depositsInRadius(state, b);
       if (kinds.length > 1) for (const code of kinds) {
         const g = DIG_GOOD[code];
         buttons.push({ icon: RES_ICON[g], label: `Dig ${g}`, cls: b.dig === code ? 'on' : '', onClick: () => { if (b.dig !== code && setDig(state, b, code)) ui.toast(`⛏️ The mine now digs ${g}`); } });
       }
     }
-    const status = { notrees: '🌲 No trees left within 6 tiles', depleted: touchingDeposits(state, b).length ? '⛏️ This deposit is used up – switch to another one below' : '⛏️ Deposit used up – build a new mine elsewhere', working: `Working ${Math.floor((b.pt || 0) * 100)}%`, noworker: '👷 No worker – tap it with a villager', noinput: `Waiting for ${(b.missing || []).map(k => RES_ICON[k] + ' ' + k).join(', ')}`, full: 'Storage full – cart on its way', nostore: '📦 No Storehouse/Town Center within 16 tiles' }[b.status] || '';
-    sub = def.gather && b.status === 'working' ? 'Loggers at work' : status;
+    const status = { nores: b.type === 'lumberjack' ? '🌲 No trees left within 6 tiles' : depositsInRadius(state, b).length ? `⛏️ No ${outputOf(b)} left in reach – switch below` : '⛏️ Nothing left to dig within 5 tiles', working: `Working ${Math.floor((b.pt || 0) * 100)}%`, noworker: '👷 No worker – tap it with a villager', noinput: `Waiting for ${(b.missing || []).map(k => RES_ICON[k] + ' ' + k).join(', ')}`, full: 'Storage full – cart on its way', nostore: '📦 No Storehouse/Town Center within 16 tiles' }[b.status] || '';
+    sub = def.gather && b.status === 'working' ? (b.type === 'lumberjack' ? 'Loggers at work' : 'Miners at work') : status;
     const stock = inputsOf(b.type).map(g => `${RES_ICON[g]} ${Math.floor((b.inStock && b.inStock[g]) || 0)}/10`).join('  ');
     const out = outputOf(b), targets = routesOf(b).map(id => state.byId.get(id)).filter(Boolean).map(t => BUILDINGS[t.type].name);
     note = recipe + (stock ? ` · in store: ${stock}` : '') + (out ? ` · delivers to: ${targets.length ? targets.join(', ') + ' (storehouse when full)' : 'storehouse'}` : '');
     if (inputsOf(b.type).length) buttons.push({ icon: '🔗', label: 'Routes', onClick: () => { sel.mode = 'routes'; sel.routeFor = b.id; } });
     const workers = S.activeWorkers(state, b), slots = S.workerSlots(b);
     sub = `👷 ${workers.length}/${slots} · ` + sub;
-    if (def.gather) note = `${JOBS[b.type]}s fell trees within ${def.gather.radius} tiles, 1.5× faster than villagers` + (out ? ` · wood stored ${Math.floor(b.out || 0)} · delivers to: ${targets.length ? targets.join(', ') + ' (storehouse when full)' : 'storehouse'}` : '');
+    if (def.gather) note = `${JOBS[b.type]}s ${b.type === 'lumberjack' ? 'fell trees' : 'dig ' + outputOf(b)} within ${def.gather.radius} tiles, ${def.gather.rateMul}× faster than villagers` + (out ? ` · wood stored ${Math.floor(b.out || 0)} · delivers to: ${targets.length ? targets.join(', ') + ' (storehouse when full)' : 'storehouse'}` : '');
     if (workers.length) buttons.push({ icon: '🔓', label: 'Release', onClick: () => { S.cmdStop(state, workers.map(w => w.id)); ui.toast(`🔓 ${workers.length} worker${workers.length > 1 ? 's' : ''} released`); } });
     if (workers.length < slots) buttons.push({ icon: '👷', label: 'Get worker', onClick: () => {
       const [cx, cy] = S.centerOf(b);
@@ -581,7 +581,7 @@ const HELP = `
 <li><b>Assigned villagers are locked</b> (🔒): farmers and workers ignore orders until you tap 🔓 Release in their panel or the building's. They wear their job's clothes.</li>
 <li>A supplier with several linked receivers takes turns delivering to them; if one is full on arrival, the load goes to the storehouse.</li>
 <li><b>Watchmen</b> (Barracks): select them, tap 🔁 Patrol and two Watch Towers up to 20 tiles apart. While they patrol, the land along the route (4 tiles each side) is yours; it lapses 30 s after the last watchman leaves. Buildings keep their own land.</li>
-<li>A <b>Mine</b> (two miners) built touching a deposit digs iron, gold or stone (switch in its panel if it touches several) – much faster than villagers. Iron only comes from mines; gold and stone can also be mined by hand. Men-at-Arms and Crossbowmen need 🛠️ tools.</li>
+<li>A <b>Mine</b> (two miners) digs iron, gold or stone within 5 tiles (switch in its panel if several are in reach) – 1.6× faster than villagers. Iron only comes from mines; gold and stone can also be mined by hand. Men-at-Arms and Crossbowmen need 🛠️ tools.</li>
 <li><b>Townhouses</b>: Citizen houses upgrade when you have 🧶 cloth (Sheep Farm → Weaver), a ⛪ Chapel within 10 tiles, plus 40 wood and 2 tools. Patricians pay the most taxes.</li>
 <li>💤 jumps to idle villagers, ⚔️ selects your army, 🏰 your Town Center.</li>
 <li>Each field holds one farmer; extra villagers sent to a field take the nearest free one.</li>

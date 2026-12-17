@@ -195,7 +195,7 @@ function tickPlayer(state, p, dt) {
 // - A consumer's cart also fetches missing inputs from the storehouse.
 // - A building with a worker on site works for prod.time seconds once its input store holds a full
 //   recipe, and puts the output into a small buffer (PROD_BUFFER) for its cart.
-// b.status: 'working' | 'noworker' | 'noinput' | 'full' | 'nostore' | 'depleted'
+// b.status: 'working' | 'noworker' | 'noinput' | 'full' | 'nostore' | 'nores'
 
 const center = b => [b.tx + b.size / 2, b.ty + b.size / 2];
 const dist = (a, b) => { const [ax, ay] = center(a), [bx, by] = center(b); return Math.hypot(ax - bx, ay - by); };
@@ -203,19 +203,23 @@ const alive = (state, id) => { const e = id && state.byId.get(id); return e && !
 
 export const inputsOf = type => Object.keys((BUILDINGS[type] && BUILDINGS[type].prod && BUILDINGS[type].prod.in) || {});
 // the good a building supplies to others (fields: their crop, if it is an input somewhere)
-export const DIG_GOOD = { 5: 'iron', 2: 'gold', 3: 'stone' };
-// deposit kinds (codes) touching a mine footprint, in the mine's preference order
-export function touchingDeposits(state, b) {
-  const kinds = BUILDINGS[b.type].prod.mine;
-  return kinds.filter(code => mineTile(state, b, code) >= 0);
+export const DIG_GOOD = { 1: 'wood', 5: 'iron', 2: 'gold', 3: 'stone' };
+// Gathering huts (lumberjack, mine): which resource kinds lie within their radius
+export function depositsInRadius(state, b) {
+  const g = BUILDINGS[b.type].gather;
+  return g ? g.codes.filter(code => resourceInRadius(state, b, code, g.radius)) : [];
 }
+// the resource kind a gathering hut works (mines can switch between kinds in reach)
 export function digCode(state, b) {
-  if (b.dig == null) b.dig = touchingDeposits(state, b)[0] ?? BUILDINGS[b.type].prod.mine[0];
+  const g = BUILDINGS[b.type].gather;
+  if (g.codes.length === 1) return g.codes[0];
+  if (b.dig == null) b.dig = depositsInRadius(state, b)[0] ?? g.codes[0];
   return b.dig;
 }
 export function outputOf(b) {
   if (b.type === 'farm') return b.crop === 'wheat' ? 'wheat' : null;
-  if (BUILDINGS[b.type].prod && BUILDINGS[b.type].prod.mine) return DIG_GOOD[b.dig ?? BUILDINGS[b.type].prod.mine[0]];
+  const gather = BUILDINGS[b.type].gather;
+  if (gather) return DIG_GOOD[b.dig ?? gather.codes[0]];
   const p = BUILDINGS[b.type].prod;
   return p ? Object.keys(p.out)[0] : null;
 }
@@ -247,7 +251,7 @@ export function toggleRoute(state, supplierId, consumerId) {
 
 // Switch a mine to another deposit kind it touches; its routes are rebuilt for the new good.
 export function setDig(state, b, code) {
-  if (!touchingDeposits(state, b).includes(code)) return false;
+  if (!depositsInRadius(state, b).includes(code)) return false;
   b.dig = code; b.routes = []; b.pt = null;
   autoLink(state, b);
   return true;
@@ -317,16 +321,6 @@ export function nearestStore(state, b) {
   return bd <= CART_RANGE ? best : null;
 }
 
-// Iron mines dig from deposit tiles touching their footprint.
-export function mineTile(state, b, resCode) {
-  for (let y = b.ty - 1; y <= b.ty + b.size; y++) for (let x = b.tx - 1; x <= b.tx + b.size; x++) {
-    if (x < 0 || y < 0 || x >= MAP_W || y >= MAP_H) continue;
-    const i = y * MAP_W + x;
-    if (state.map.res[i] === resCode && state.map.amt[i] > 0) return i;
-  }
-  return -1;
-}
-
 function sendCart(state, b, kind, target, good, n) {
   const [fx, fy] = center(b);
   const { path } = findPath(state.map, fx, fy, { x: target.tx, y: target.ty, w: target.size, h: target.size, adjacent: true });
@@ -344,7 +338,7 @@ export function updateProduction(state, dt) {
     if (b.out == null) { b.out = 0; b.pt = null; }
     b.inStock = b.inStock || {};
     const pl = state.players[b.owner];
-    if (prod.mine) digCode(state, b);
+    if (BUILDINGS[b.type].gather) digCode(state, b);
     const good = outputOf(b);
     // --- cart: deliver output, or fetch a missing input from the storehouse ---
     if (!alive(state, b.cart)) {
@@ -365,7 +359,7 @@ export function updateProduction(state, dt) {
     // --- gathering huts: their workers do the work, the hut only stores and ships ---
     const gather = BUILDINGS[b.type].gather;
     if (gather) {
-      b.status = !hasWorkers(state, b) ? 'noworker' : (b.out || 0) >= HUT_BUFFER ? 'full' : !resourceInRadius(state, b, gather.code, gather.radius) ? 'notrees' : 'working';
+      b.status = !hasWorkers(state, b) ? 'noworker' : (b.out || 0) >= HUT_BUFFER ? 'full' : !resourceInRadius(state, b, digCode(state, b), gather.radius) ? 'nores' : 'working';
       continue;
     }
     // --- production ---
@@ -373,7 +367,6 @@ export function updateProduction(state, dt) {
     if (!nearestStore(state, b) && !liveRoutes(state, b).length) { b.status = 'nostore'; continue; }
     if (b.pt == null) {
       if (b.out >= 2 * (prod.batch || PROD_BUFFER)) { b.status = 'full'; continue; }
-      if (prod.mine && mineTile(state, b, b.dig) < 0) { b.status = 'depleted'; continue; }
       const missing = Object.entries(prod.in).filter(([k, v]) => (b.inStock[k] || 0) < v).map(([k]) => k);
       if (missing.length) { b.status = 'noinput'; b.missing = missing; continue; }
       for (const [k, v] of Object.entries(prod.in)) b.inStock[k] -= v;
@@ -383,13 +376,7 @@ export function updateProduction(state, dt) {
     b.pt += dt / prod.time * Math.max(1, workersOnSite(state, b));
     if (b.pt >= 1) {
       b.pt = null;
-      if (prod.mine) {
-        const i = mineTile(state, b, b.dig);
-        if (i < 0) continue;
-        state.map.amt[i]--;
-        if (state.map.amt[i] <= 0) { state.map.res[i] = 0; state.map.amt[i] = 0; state.dirtyTiles.push(i); }
-      }
-      b.out += prod.mine ? 1 : Object.values(prod.out).reduce((a, v) => a + v, 0);
+      b.out += Object.values(prod.out).reduce((a, v) => a + v, 0);
     }
   }
   // --- carts ---

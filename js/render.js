@@ -195,6 +195,8 @@ export function createRenderer(canvas, mini) {
     }
     // placement ghost
     if (ui.placing === 'tower' && ui.ghost) towerReach(ctx, state, ui.ghost);
+    if (ui.placing && ui.ghost && BUILDINGS[ui.placing].gather) workRadius(ctx, state, { type: ui.placing, tx: ui.ghost.tx, ty: ui.ghost.ty, size: BUILDINGS[ui.placing].size });
+    for (const id of sel) { const b = state.byId.get(id); if (b && b.kind === 'b' && BUILDINGS[b.type].gather) workRadius(ctx, state, b); }
     if (ui.placing && ui.ghost) {
       const def = BUILDINGS[ui.placing];
       ctx.globalAlpha = 0.55;
@@ -317,6 +319,20 @@ function towerReach(c, state, g) {
     c.fillText(`${Math.round(d)}`, (cx + (t.tx + 0.5) * TILE) / 2, (cy + (t.ty + 0.5) * TILE) / 2 - 8);
   }
 }
+// Work radius of a lumberjack hut / mine, with the resource tiles inside it highlighted.
+function workRadius(c, state, b) {
+  const g = BUILDINGS[b.type].gather;
+  const cx = b.tx + b.size / 2, cy = b.ty + b.size / 2;
+  c.strokeStyle = 'rgba(255,235,160,0.9)'; c.lineWidth = 2; c.setLineDash([6, 5]);
+  c.beginPath(); c.arc(cx * TILE, cy * TILE, g.radius * TILE, 0, Math.PI * 2); c.stroke(); c.setLineDash([]);
+  c.fillStyle = 'rgba(255,235,160,0.08)'; c.fill();
+  c.strokeStyle = 'rgba(255,235,160,0.95)'; c.lineWidth = 1.5;
+  for (let y = Math.floor(cy - g.radius); y <= cy + g.radius; y++) for (let x = Math.floor(cx - g.radius); x <= cx + g.radius; x++) {
+    if (x < 0 || y < 0 || x >= MAP_W || y >= MAP_H) continue;
+    if (Math.hypot(x + 0.5 - cx, y + 0.5 - cy) > g.radius || !g.codes.includes(state.map.res[y * MAP_W + x]) || !state.explored[y * MAP_W + x]) continue;
+    c.strokeRect(x * TILE + 2, y * TILE + 2, TILE - 4, TILE - 4);
+  }
+}
 function patrolLine(c, state, aId, bId, now) {
   const a = state.byId.get(aId), b = state.byId.get(bId);
   if (!a || !b) return;
@@ -345,7 +361,7 @@ function serviceRing(c, cx, cy, r) {
   c.fillStyle = 'rgba(255,230,150,0.07)'; c.fill();
 }
 function prodBubble(b) {
-  return { noworker: '👷', nostore: '📦', full: '⏸️', depleted: '🚫', notrees: '🌲', noinput: b.missing && RES_ICON[b.missing[0]] }[b.status] || null;
+  return { noworker: '👷', nostore: '📦', full: '⏸️', nores: '🚫', noinput: b.missing && RES_ICON[b.missing[0]] }[b.status] || null;
 }
 function drawCart(c, cart, now) {
   const x = cart.x * TILE, y = cart.y * TILE;

@@ -18,7 +18,7 @@ const mill = mk('mill');
 const field = mk('farm', [mill.tx, mill.ty]); cmdSetCrop(s, field.id, 'wheat');   // wheat field links itself to the mill
 const bakery = mk('bakery');                                                   // links the mill as supplier
 const iron = findNearestResource(s.map, tc.tx, tc.ty, 'iron', 20);
-console.log('mine away from iron ->', placeProblem(s, 'ironmine', tc.tx + 4, tc.ty - 6, 0), '| villager sent to iron ->', cmdGather(s, [v(9).id], iron.tx, iron.ty));
+console.log('mine near base deposits ->', placeProblem(s, 'ironmine', tc.tx + 4, tc.ty - 6, 0), '| villager sent to iron ->', cmdGather(s, [v(9).id], iron.tx, iron.ty));
 const mine = mk('ironmine', [iron.tx, iron.ty], 0);
 const tools = mk('toolmaker', [mine.tx, mine.ty]);
 console.log('auto links: field→mill', routesOf(field).includes(mill.id), '| mill→bakery', routesOf(mill).includes(bakery.id), '| mine→toolmaker', routesOf(mine).includes(tools.id));
