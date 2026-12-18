@@ -1,6 +1,7 @@
 // A* pathfinding on the tile grid (8 directions, no corner cutting).
 import { MAP_W, MAP_H, ROAD } from './config.js';
-const OFFROAD_COST = 1 / ROAD.offroad;
+// route choice, not walking speed: a road is taken unless the detour is over ~ROAD.prefer × the direct way
+const OFFROAD_COST = ROAD.prefer || 1 / ROAD.offroad;
 import { passable, inBounds } from './map.js';
 
 const N = MAP_W * MAP_H;

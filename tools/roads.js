@@ -102,3 +102,27 @@ const walkTime = (s, u, x, y) => { cmdMove(s, [u.id], x, y); return run(s, 60, (
   const side = r => r.y > mill.ty + ms ? 'bottom' : r.y < mill.ty ? 'top' : r.x < mill.tx ? 'left' : 'right';
   console.log(`cart exit without road: ${side(before)} side | with a road along the bottom: ${side(after)} side, starts on road ${!!s.map.road[Math.floor(after.y) * 64 + Math.floor(after.x)]}`);
 }
+
+// detour limit: a U-shaped road between two points 10 tiles apart, d tiles deep (road = 10 + 2d).
+// Units should use it up to about ROAD.prefer × the direct way, and cut across beyond that.
+{
+  const { findPath } = await import('../js/path.js');
+  const { ROAD } = await import('../js/config.js');
+  const s = newGame(3, { aiMode: 'friendly' });
+  const W = 10, D = 8;
+  let x0, y0;
+  find: for (let y = 4; y < 60 - D; y++) for (let x = 4; x < 60 - W; x++) {
+    for (let yy = y - 1; yy <= y + D + 1; yy++) for (let xx = x - 1; xx <= x + W + 1; xx++) if (!passable(s.map, xx, yy) || s.map.occ[yy * 64 + xx]) continue find;
+    x0 = x; y0 = y; break find;
+  }
+  const res = [];
+  for (const d of [2, 3, 4, 6, 7]) {
+    s.map.road.fill(0);
+    for (let k = 0; k <= d; k++) { s.map.road[(y0 + k) * 64 + x0] = 1; s.map.road[(y0 + k) * 64 + x0 + W] = 1; }
+    for (let x = x0; x <= x0 + W; x++) s.map.road[(y0 + d) * 64 + x] = 1;
+    const { path } = findPath(s.map, x0 + 0.5, y0 + 0.5, { x: x0 + W, y: y0, w: 1, h: 1 });
+    const used = path.filter(([px, py]) => s.map.road[Math.floor(py) * 64 + Math.floor(px)]).length / path.length;
+    res.push(`${((W + 2 * d) / W).toFixed(1)}× → ${used > 0.9 ? 'road' : 'own way'}`);
+  }
+  console.log(`detour limit (ROAD.prefer ${ROAD.prefer}): ${res.join(', ')}`);
+}

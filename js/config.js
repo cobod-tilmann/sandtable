@@ -75,8 +75,10 @@ export const BUILD_GROUPS = [
   { id: 'army',  icon: '⚔️', label: 'Military', items: ['barracks', 'tower'] },
 ];
 
-// Roads: units walk at `offroad` × speed on open ground, full speed on roads
-export const ROAD = { offroad: 0.7, cost: { stone: 2 }, refund: { stone: 1 }, time: 1.2 }; // time: seconds per tile for one villager
+// Roads: units walk at `offroad` × speed on open ground, full speed on roads.
+// `prefer`: pathfinding counts an open-ground tile as this many road tiles, so units stay on
+// the road unless the detour is more than about `prefer` × the direct way
+export const ROAD = { offroad: 0.7, prefer: 2, cost: { stone: 2 }, refund: { stone: 1 }, time: 1.2 }; // time: seconds per tile for one villager
 export const DEMOLISH = { timeFactor: 0.5, minTime: 6 }; // one villager takes buildTime × timeFactor
 
 export const HELP_RADIUS = 8;      // tiles: idle villagers this close to a new foundation come and help
