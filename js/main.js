@@ -13,7 +13,7 @@ import { initUI, costText } from './ui.js';
 import { rates } from './stats.js';
 import * as MF from './mapfile.js';
 
-const VERSION = 'v0.4.0';
+const VERSION = 'v0.4.1';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { mage: '🧝', wizard: '🧙', tradeport: '⚓', castle: '🏚️', magicschool: '🔮', masonyard: '🏗️', palisade: '🪵', stonewall: '🧱', gate: '🚪', stonegate: '🚪', watchman: '💂', villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', marker: '🚩', fishery: '🎣', butcher: '🔪', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
@@ -1020,9 +1020,12 @@ function gameOver(winner, reason) {
 // iOS standalone bug: the layout viewport can be shorter than the screen, leaving a dead band at the
 // bottom. Measure it and stretch the canvas / move the panel into it (CSS var --gap).
 function fixStandaloneGap() {
+  // iOS only: on Android, screen height minus innerHeight is the status + navigation bar, which the
+  // page must stay clear of, so stretching into it hides the bottom panel behind the nav bar.
+  const ios = /iP(hone|od|ad)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const standalone = navigator.standalone || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
   let gap = 0;
-  if (standalone && screen && screen.height) {
+  if (ios && standalone && screen && screen.height) {
     const portrait = window.innerHeight >= window.innerWidth;
     const full = portrait ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height);
     const g = Math.round(full - window.innerHeight);
