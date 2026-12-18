@@ -14,7 +14,14 @@ Menu → 🎓 **Tutorial** starts a guided first game (fixed map, friendly enemy
 A card above the bottom panel explains one thing at a time, an arrow or a pulsing button shows what to tap,
 and the step moves on by itself once it is done: camera, selecting, gathering wood and food, training,
 a house, territory, a farm, residents and taxes, the economy view, a barracks, a swordsman, moving the army.
-New players (no save yet) see it as the first button. Progress is saved with the game; Skip ends it.
+New players (no save yet) see it as the first button; everyone else finds it under ☰ → ❓ Help.
+The tutorial game has its own save slot (`sandtable.tutorial.save`), so it never replaces the real game's autosaves; Help → Resume tutorial picks it up again. Skip ends it.
+
+## Help (v0.5.1)
+
+☰ → ❓ Help: start/resume the tutorial, 🔗 **Production map** and 📖 How to play.
+The production map is built from `config.js` (recipes, mine/lumberjack sources, house needs, unit costs), so it stays in step with the game:
+sources → buildings → goods → processing → houses and units. Tap a node to light up everything upstream and downstream of it, with a short description; − / + zoom. Code: `js/flowmap.js`.
 Code: `js/tutorial.js` (steps in `STEPS`).
 
 ## Controls
@@ -75,6 +82,7 @@ Note: on iPhone the Home Screen app and Safari have separate storage, and removi
 | `js/render.js` | Canvas drawing, fog of war, minimap |
 | `js/input.js` | Touch/mouse gestures |
 | `js/tutorial.js` | Interactive tutorial: steps, guidance, card and arrow |
+| `js/flowmap.js` | Production map (Help): graph from config, layout, drawing |
 | `js/ui.js`, `js/main.js` | HUD, command panel, menus, save/load, game loop |
 | `sw.js` | Service worker (offline cache) |
 

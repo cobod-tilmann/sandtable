@@ -91,6 +91,7 @@ export function initUI() {
 
   function showOverlay(html) {
     const o = $('overlay');
+    o.classList.remove('wide', 'eco');
     o.querySelector('.card').innerHTML = coinHtml(html);
     o.classList.remove('hidden');
     return o;

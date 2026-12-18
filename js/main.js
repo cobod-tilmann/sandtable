@@ -13,10 +13,12 @@ import { initUI, costText, coinHtml } from './ui.js';
 import { createTutorial, TUTORIAL_BONUS, TUTORIAL_SEED } from './tutorial.js';
 import { rates } from './stats.js';
 import * as MF from './mapfile.js';
+import { renderFlowMap } from './flowmap.js';
 
-const VERSION = 'v0.5.0';
+const VERSION = 'v0.5.1';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
+const TUT_SAVE_KEY = 'sandtable.tutorial.save'; // the tutorial game has its own slot and never replaces a real save
 const ICON = { mage: '🧝', wizard: '🧙', tradeport: '⚓', castle: '🏚️', magicschool: '🔮', masonyard: '🏗️', palisade: '🪵', stonewall: '🧱', gate: '🚪', stonegate: '🚪', watchman: '💂', villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', marker: '🚩', fishery: '🎣', butcher: '🔪', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
 const JOB_ICON = { Trader: '⚖️', Mason: '🧱', 'Gate guard': '🛡️', Fisher: '🎣', Butcher: '🔪', Watchman: '💂',  Farmer: '🧑‍🌾', Logger: '🪓', Miner: '⛏️', Miller: '🌀', Baker: '🧑‍🍳', Smith: '🔨', Shepherd: '🐑', Weaver: '🧵' };
 const NEED_ICON = { food: '🍖', bread: '🍞', protein: '🐟', cloth: '👕', chapel: '⛪', wood: '🪵', tools: '🛠️', full: '' };
@@ -769,6 +771,7 @@ const TUT_KEY = 'sandtable.tutorialSeen';
 const tutorialSeen = () => { try { return !!localStorage.getItem(TUT_KEY); } catch (e) { return true; } };
 function startTutorial() {
   try { localStorage.setItem(TUT_KEY, '1'); } catch (e) { /* ignore */ }
+  if (state && !state.tutorial) autosave(); // the real game stays in its own slots
   const s = S.newGame(TUTORIAL_SEED, { aiMode: 'friendly', goal: 'conquest' });
   for (const [k, v] of Object.entries(TUTORIAL_BONUS)) s.players[0].res[k] += v;
   s.mapName = 'Tutorial';
@@ -776,12 +779,19 @@ function startTutorial() {
   speed = 1;
   startGame(s);
 }
+function resumeTutorial() {
+  if (state && state.tutorial) { ui.hideOverlay(); running = true; last = performance.now(); return; }
+  if (state) autosave();
+  const s = loadTutorialSave();
+  if (s) startGame(s); else startTutorial();
+}
 
 // Autosaves rotate through 3 slots; loading picks the newest one that still parses,
 // so one corrupted or half-written save can't lose the game.
 let slotIdx = 0;
 function autosave() {
   if (!state) return;
+  if (state.tutorial) { saveTutorial(); return; }
   try {
     if (state.winner >= 0) { clearSaves(); return; }
     const entry = JSON.stringify({ t: Date.now(), d: S.serialize(state) });
@@ -804,6 +814,17 @@ function loadAutosave() {
   }
   return null;
 }
+function saveTutorial() {
+  try {
+    if (state.winner >= 0) { localStorage.removeItem(TUT_SAVE_KEY); return; }
+    localStorage.setItem(TUT_SAVE_KEY, JSON.stringify({ t: Date.now(), d: S.serialize(state) }));
+  } catch (e) { console.warn('tutorial save failed', e); }
+}
+function loadTutorialSave() {
+  try { const v = localStorage.getItem(TUT_SAVE_KEY); return v ? S.deserialize(JSON.parse(v).d) : null; }
+  catch (e) { console.warn('unreadable tutorial save', e); return null; }
+}
+const hasTutorialSave = () => { try { return !!localStorage.getItem(TUT_SAVE_KEY); } catch (e) { return false; } };
 function clearSaves() { for (const k of [...SLOT_KEYS, SAVE_KEY]) try { localStorage.removeItem(k); } catch (e) { /* ignore */ } }
 
 // Ask the browser to keep our storage even when the device is low on space.
@@ -905,11 +926,11 @@ function openMenu() {
     ${hasGame && state.winner < 0 ? '<button data-a="resume" class="primary">Resume</button>' : ''}
     ${!hasGame && hasSave() ? '<button data-a="continue" class="primary">Continue</button>' : ''}
     ${!hasGame && !hasSave() && !tutorialSeen() ? '<button data-a="tutorial" class="primary">🎓 Tutorial<br><small>New here? Start with a 5-minute guided game</small></button>' : ''}
+    ${!hasGame && !hasSave() && hasTutorialSave() ? '<button data-a="tutresume" class="primary">🎓 Resume tutorial</button>' : ''}
     <button data-a="new">New game</button>
     ${hasGame ? `<button data-a="speed">Speed: ${speed}×</button>` : ''}
     ${hasGame && state.winner < 0 ? `<button data-a="aimode">Enemy: ${state.aiMode === 'friendly' ? (state.provoked ? '☮️ Friendly (provoked – fighting back)' : '☮️ Friendly') : '⚔️ Aggressive'}</button>` : ''}
-    ${hasGame || hasSave() || tutorialSeen() ? '<button data-a="tutorial">🎓 Tutorial</button>' : ''}
-    <button data-a="help">How to play</button>
+    <button data-a="helpmenu">❓ Help</button>
     <button data-a="builder">🗺️ Map builder</button>
     <div class="row">
       ${hasGame ? '<button data-a="export" class="small">Export save</button>' : ''}
@@ -922,7 +943,8 @@ function menuAction(a) {
   if (a === 'resume') { ui.hideOverlay(); running = true; last = performance.now(); }
   else if (a === 'continue') { const s = loadAutosave(); if (s) startGame(s); else startGame(S.newGame()); }
   else if (a === 'new') {
-    if (state && state.winner < 0 && !confirmBox()) return;
+    const realGame = state && !state.tutorial && state.winner < 0;
+    if ((realGame || hasSave()) && !confirmBox()) return;
     chooseMode();
   }
   else if (a === 'aimode') {
@@ -930,19 +952,40 @@ function menuAction(a) {
     saveModePref(state.aiMode);
     openMenu();
   }
-  else if (a === 'tutorial') {
-    if (state && state.winner < 0 && !(state.tutorial && !state.tutorial.done) && !window.confirm('Start the tutorial? The current game will be lost.')) return;
-    startTutorial();
-  }
+  else if (a === 'tutorial') startTutorial();
+  else if (a === 'tutresume') resumeTutorial();
+  else if (a === 'helpmenu') openHelp();
+  else if (a === 'flowmap') openFlowMap();
   else if (a === 'speed') { speed = speed === 1 ? 1.5 : speed === 1.5 ? 2 : 1; openMenu(); }
   else if (a === 'help') {
     const o = ui.showOverlay(HELP + '<button data-a="back" class="primary">Back</button>');
-    o.querySelector('button').addEventListener('click', () => openMenu());
+    o.querySelector('button').addEventListener('click', () => openHelp());
   }
   else if (a === 'builder') { if (state) autosave(); location.href = 'editor.html'; }
   else if (a === 'export') exportSave();
   else if (a === 'import') document.getElementById('file-import').click();
 }
+// ---- Help: tutorial, production map, how to play ----
+function openHelp() {
+  running = false;
+  const inTut = state && state.tutorial;
+  const canResume = inTut ? !state.tutorial.done : hasTutorialSave();
+  const o = ui.showOverlay(`<h2>Help</h2>
+    ${canResume ? '<button data-a="tutresume" class="primary">🎓 Resume tutorial</button>' : ''}
+    <button data-a="tutorial" class="${canResume ? '' : 'primary'}">🎓 ${canResume || inTut ? 'Restart' : 'Start'} tutorial<br><small>A guided practice game – your saved game stays as it is</small></button>
+    <button data-a="flowmap">🔗 Production map<br><small>How buildings, goods, houses and units connect</small></button>
+    <button data-a="help">📖 How to play</button>
+    <button data-a="back" class="small">Back</button>`);
+  o.querySelectorAll('button').forEach(b => b.addEventListener('click', () => b.dataset.a === 'back' ? openMenu() : menuAction(b.dataset.a)));
+}
+function openFlowMap() {
+  running = false;
+  const o = ui.showOverlay(`<h2>Production map</h2><div class="fm-host"></div><button data-a="back" class="primary">Back</button>`);
+  o.classList.add('wide');
+  renderFlowMap(o.querySelector('.fm-host'));
+  o.querySelector('[data-a=back]').addEventListener('click', () => { o.classList.remove('wide'); openHelp(); });
+}
+
 const MODE_KEY = 'sandtable.aiMode';
 const modePref = () => { try { return localStorage.getItem(MODE_KEY) || 'aggressive'; } catch (e) { return 'aggressive'; } };
 const saveModePref = m => { try { localStorage.setItem(MODE_KEY, m); } catch (e) { /* ignore */ } };
@@ -1007,7 +1050,7 @@ function parseSeed(text) {
   for (const ch of t.toLowerCase()) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619); }
   return (h >>> 0) % 1e9;
 }
-function confirmBox() { return window.confirm('Start a new game? The current game will be lost.'); }
+function confirmBox() { return window.confirm('Start a new game? Your saved game will be replaced.'); }
 
 async function exportSave() {
   const blob = new Blob([S.serialize(state)], { type: 'application/json' });
@@ -1093,11 +1136,11 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   });
   document.getElementById('btn-update').addEventListener('click', () => {
     autosave();
-    try { sessionStorage.setItem('sandtable.updated', '1'); } catch (e) { /* ignore */ }
+    try { sessionStorage.setItem('sandtable.updated', state && state.tutorial ? 'tut' : '1'); } catch (e) { /* ignore */ }
     location.reload();
   });
 }
-try { if (sessionStorage.getItem('sandtable.updated')) { sessionStorage.removeItem('sandtable.updated'); ui.toast(`Updated to ${VERSION} – tap Continue to resume`); } } catch (e) { /* ignore */ }
+try { const u = sessionStorage.getItem('sandtable.updated'); if (u) { sessionStorage.removeItem('sandtable.updated'); ui.toast(`Updated to ${VERSION} – ${u === 'tut' ? 'tap ❓ Help → Resume tutorial' : 'tap Continue'} to resume`); } } catch (e) { /* ignore */ }
 
 // for debugging in the console
 window.sandtable = { get state() { return state; }, cam, sel, S };

@@ -216,7 +216,7 @@ export function createTutorial(api) {
       card.querySelectorAll('button[data-a]').forEach(b => b.addEventListener('click', e => {
         e.stopPropagation();
         const a = b.dataset.a;
-        if (a === 'skip') { if (window.confirm('Skip the tutorial? You can start it again from the menu.')) finish(); }
+        if (a === 'skip') { if (window.confirm('Skip the tutorial? You can start it again under ☰ → ❓ Help.')) finish(); }
         else if (a === 'menu') { finish(); api.openMenu(); }
         else if (a === 'next') { if (step().last) finish(); else go(api.getState().tutorial.i + 1); update(); }
       }));
