@@ -50,6 +50,8 @@ export function newMap() {
     fish: new Uint8Array(n),    // fish in water tiles (see economy.js)
     road: new Uint8Array(n),    // 1 + owner = road tile (see roads.js)
     wear: new Uint8Array(n),    // trodden ground, cosmetic (see roads.js)
+    wall: new Uint8Array(n),    // 1 = wall or gate tile (built or foundation)
+    gate: new Uint8Array(n),    // gate tiles: 1 + owner, + GATE_SHUT while shut (see walls.js)
   };
 }
 
@@ -60,6 +62,21 @@ export function passable(map, x, y) {
   if (!inBounds(x, y)) return false;
   const i = idx(x, y);
   return map.terrain[i] === T.GRASS && map.res[i] === R.NONE && map.block[i] === 0;
+}
+
+// Gates block everyone except their owner, whose units pass even while it is shut (they wait at it).
+export const GATE_SHUT = 8;
+export const ownGate = (map, i, owner) => owner != null && owner >= 0 && map.gate && (map.gate[i] & 7) === owner + 1;
+export function passFor(map, x, y, owner) {
+  if (!inBounds(x, y)) return false;
+  const i = idx(x, y);
+  if (map.terrain[i] !== T.GRASS || map.res[i] !== R.NONE) return false;
+  return map.block[i] === 0 || ownGate(map, i, owner);
+}
+export function ensureWallLayers(map) {
+  const n = MAP_W * MAP_H;
+  if (!map.wall || map.wall.length !== n) map.wall = new Uint8Array(n);
+  if (!map.gate || map.gate.length !== n) map.gate = new Uint8Array(n);
 }
 
 export function generateMap(seed) {

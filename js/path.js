@@ -2,7 +2,7 @@
 import { MAP_W, MAP_H, ROAD } from './config.js';
 // route choice, not walking speed: a road is taken unless the detour is over ~ROAD.prefer × the direct way
 const OFFROAD_COST = ROAD.prefer || 1 / ROAD.offroad;
-import { passable, inBounds } from './map.js';
+import { passable, inBounds, passFor, GATE_SHUT } from './map.js';
 
 const N = MAP_W * MAP_H;
 const g = new Float32Array(N);
@@ -44,13 +44,17 @@ function rectDist(x, y, r) {
 
 /**
  * Find a path from world position (sx,sy) to a goal rectangle.
- * goal: {x, y, w, h, adjacent} in tiles. adjacent=true means stopping next to the rect is enough.
+ * goal: {x, y, w, h, adjacent, owner, ignoreWalls} in tiles. adjacent=true means stopping next to the rect is enough.
+ * owner: own gates count as open (a shut one costs a detour); ignoreWalls: plan as if walls weren't there
+ * (attackers use that to find the wall tile in their way).
  * Returns an array of [x,y] world points (tile centres), possibly empty if already there.
  * If the goal is unreachable, returns a path to the closest reachable tile.
  */
 export function findPath(map, sx, sy, goal) {
   gen++;
   if (gen === 0xffffffff) { stamp.fill(0); closed.fill(0); gen = 1; }
+  const owner = goal.owner, ignoreWalls = goal.ignoreWalls;
+  const passable = (m, x, y) => passFor(m, x, y, owner) || (ignoreWalls && inBounds(x, y) && m.wall[y * MAP_W + x] === 1);
   let stx = Math.max(0, Math.min(MAP_W - 1, Math.floor(sx)));
   let sty = Math.max(0, Math.min(MAP_H - 1, Math.floor(sy)));
   // A unit squeezed into a blocked tile (e.g. a tree edge) starts from the nearest free tile instead
@@ -100,7 +104,10 @@ export function findPath(map, sx, sy, goal) {
       // so units and carts follow a road around its bends instead of cutting across the grass
       let m = map.road && !map.road[n] ? OFFROAD_COST : 1;
       if (m === 1 && dx && dy && map.road && !(map.road[cy * MAP_W + nx] && map.road[ny * MAP_W + cx])) m = OFFROAD_COST + 0.05;
-      const ng = g[cur] + cost * m;
+      let extra = 0;
+      if (map.gate && map.gate[n] & GATE_SHUT) extra = 6;          // shut own gate: wait there only if it's much shorter
+      if (ignoreWalls && map.block[n] && map.wall[n]) extra = 4;     // breaking through a wall takes time
+      const ng = g[cur] + cost * m + extra;
       if (stamp[n] === gen && ng >= g[n]) continue;
       stamp[n] = gen; g[n] = ng; came[n] = cur;
       f[n] = ng + rectDist(nx, ny, goal) * 1.001;

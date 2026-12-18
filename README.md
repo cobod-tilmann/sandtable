@@ -38,6 +38,9 @@ After the first launch it runs fully offline.
 - **Territory holes**: small unclaimed pockets enclosed by one player's land are absorbed.
 - **Townhouses**: Sheep Farm (wool) → Weaver (cloth); a Chapel serves houses within 10 tiles. Citizen houses become Townhouses with cloth, a chapel nearby, 40 wood and 2 tools.
 - **New game**: enemy Friendly/Aggressive and goal Conquest / 100 residents / 200 residents.
+- **Special sites** (v0.4, placed in the map builder under ✨ Special sites): can't be built, damaged or demolished, only claimed (5 s next to it, no rival close) and taken back (10 s). ⚓ Trade Port (must touch water): up to 2 traders buy goods for gold – each unit bought raises that good's price 2%, prices drift back by 1% every 10 s. 🏚️ Abandoned Castle: a stock of resources (size and guards set in the builder) behind neutral guards; once they are beaten and it is claimed, its cart hauls the stock home (villagers can help); empty, it stays as a ruin with its land. 🔮 School of Magic: Mages heal, Wizards cast fireballs; at most 3 magic units per side. The AI claims sites near home, clears castle guards when its army is twice their number, trades and trains magic units. Code: `js/sites.js`.
+- **Walls** (v0.4, Military → Walls): drawn like roads. Palisades (2 wood/tile) are built by free villagers, stone walls (3 stone/tile) only by a Mason (Mason's Yard + one worker), who also upgrades palisades to stone and repairs stone walls. A wall crossing a road gets a gate; 1–3 touching gate tiles form one gate with shared HP, a mode (shut while enemies are near / always open for you) and a post of up to 4 soldiers (archers on the wall: +1 range, half damage; melee hold inside and sally out to 4 tiles). Own units and carts pass own gates, rivals never; attackers with no way round break through the first wall tile in their way. The AI builds a palisade ring with two gates, posts guards and upgrades it to stone. Code: `js/walls.js`; pathfinding takes the owner (`goal.owner`).
+- Map builder saves files as `name-<fingerprint>.sandtable-map.json` (6 hex digits of the contents), so a changed map never gets a "(1)" copy name.
 - v0.1 is kept on branch `release/v0.1`.
 
 ## Saves
@@ -57,6 +60,8 @@ Note: on iPhone the Home Screen app and Safari have separate storage, and removi
 | `js/path.js` | A* pathfinding |
 | `js/economy.js` | Territory, residents, consumption, taxes, house upgrades |
 | `js/sim.js` | Game state, commands and simulation (no DOM, runs in node too) |
+| `js/sites.js` | Special sites: trade port, castle and its guards, school of magic, spells |
+| `js/walls.js` | Walls, gates, gate posts, Mason |
 | `js/ai.js` | Computer opponent |
 | `js/render.js` | Canvas drawing, fog of war, minimap |
 | `js/input.js` | Touch/mouse gestures |
@@ -66,6 +71,6 @@ Note: on iPhone the Home Screen app and Safari have separate storage, and removi
 ## Development
 
 Serve the folder locally (`python3 -m http.server`) and open `http://localhost:8000`.
-Headless AI-vs-AI smoke test: `node tools/headless.js [seed] [minutes]`. Unit crowding test: `node tools/crowd.js`. Farm/resow test: `node tools/farm.js`. Friendly AI + farm handover test: `node tools/peace.js`. Construction test: `node tools/build.js`. AI repair test: `node tools/airepair.js`. Town economy test: `node tools/town.js`. Production chain test: `node tools/chain.js`. Lumberjack + round-robin test: `node tools/logger.js`. Patrol corridor test: `node tools/patrol.js`. Mine test: `node tools/mine.js`. Fishery/butcher/protein/holes test: `node tools/fish.js`. Roads test: `node tools/roads.js`. Demolish test: `node tools/demolish.js`. Custom maps test: `node tools/mapfile.js`.
+Headless AI-vs-AI smoke test: `node tools/headless.js [seed] [minutes]`. Unit crowding test: `node tools/crowd.js`. Farm/resow test: `node tools/farm.js`. Friendly AI + farm handover test: `node tools/peace.js`. Construction test: `node tools/build.js`. AI repair test: `node tools/airepair.js`. Town economy test: `node tools/town.js`. Production chain test: `node tools/chain.js`. Lumberjack + round-robin test: `node tools/logger.js`. Patrol corridor test: `node tools/patrol.js`. Mine test: `node tools/mine.js`. Fishery/butcher/protein/holes test: `node tools/fish.js`. Roads test: `node tools/roads.js`. Demolish test: `node tools/demolish.js`. Custom maps test: `node tools/mapfile.js`. Special sites test: `node tools/sites.js`. Walls and gates test: `node tools/walls.js`.
 
 **When you deploy changes, bump `CACHE` in `sw.js`** (and `VERSION` in `js/main.js`). Installed copies check for a new version on start and whenever they come back to the foreground, then save and reload by themselves.

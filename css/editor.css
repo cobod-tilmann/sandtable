@@ -24,6 +24,8 @@ select option { background: var(--panel); }
 #tools label { display: flex; align-items: center; gap: 6px; color: var(--muted); }
 #tools select { width: 100%; }
 #tools .hint { color: var(--muted); font-size: 12px; line-height: 1.35; }
+#tools .tool.sub { padding-left: 18px; font-size: 13px; }
+#tools .row .lbl { color: var(--muted); font-size: 12px; align-self: center; min-width: 42px; }
 
 #stage { grid-area: stage; position: relative; overflow: hidden; background: #0b0d12; touch-action: none; }
 #cv { position: absolute; inset: 0; width: 100%; height: 100%; }

@@ -31,7 +31,13 @@ export const UNITS = {
   manatarms: { name: 'Man-at-Arms', hp: 100, speed: 1.4, attack: 12, range: 0.5, cooldown: 1.4, armor: 3, sight: 5, cost: { food: 60, gold: 40, tools: 3 }, time: 24, radius: 0.34, military: true },
   crossbow:  { name: 'Crossbowman', hp: 45, speed: 1.6, attack: 8, range: 5, cooldown: 2.0, armor: 1, sight: 7, cost: { wood: 40, gold: 40, tools: 2 }, time: 24, radius: 0.3, military: true, projectile: true },
   archer:    { name: 'Archer',    hp: 35, speed: 1.6, attack: 5, range: 4.5, cooldown: 1.8, armor: 0, sight: 7, cost: { wood: 25, gold: 45 }, time: 20, radius: 0.3, military: true, projectile: true },
+  // fantasy units, trained only at a claimed School of Magic (at most FANTASY_MAX alive per side, both kinds together)
+  mage:      { name: 'Mage',      hp: 40, speed: 1.5, attack: 2, range: 4, cooldown: 2.0, armor: 0, sight: 7, cost: { gold: 50, cloth: 20 }, time: 30, radius: 0.3, military: true, projectile: true, fantasy: true,
+               heal: { hp: 25, range: 5, cooldown: 6 } },
+  wizard:    { name: 'Wizard',    hp: 40, speed: 1.5, attack: 3, range: 4, cooldown: 2.0, armor: 0, sight: 7, cost: { gold: 60, cloth: 20 }, time: 30, radius: 0.3, military: true, projectile: true, fantasy: true,
+               fireball: { dmg: 18, radius: 1.5, range: 6, cooldown: 12 } },
 };
+export const FANTASY_MAX = 3;
 
 const ALL = ['food', 'wood', 'gold', 'stone', 'iron', 'wheat'];
 
@@ -62,7 +68,32 @@ export const BUILDINGS = {
   // boundary post: claims land next to your territory, nothing else
   marker:     { name: 'Boundary Post', short: 'Post', size: 1, hp: 150, sight: 4, cost: { wood: 20 }, buildTime: 5, armor: 1, nearTerritory: true },
   tower:      { name: 'Watch Tower', short: 'Tower', size: 1, hp: 500,  sight: 8, cost: { wood: 25, stone: 100 }, buildTime: 30, attack: 6, range: 7, cooldown: 2, armor: 3 },
+  // Mason's Yard: its Mason builds and repairs stone walls and gates, and upgrades palisades to stone
+  masonyard:  { name: "Mason's Yard", short: 'Mason', size: 2, hp: 400, sight: 3, cost: { wood: 60, stone: 20 }, buildTime: 25, armor: 2, workers: 1, mason: true },
+  // walls: drawn as a line like roads; one tile each. masonBuilt = only Masons build and repair them
+  palisade:   { name: 'Palisade',    size: 1, hp: 120, sight: 1, cost: { wood: 2 }, buildTime: 3, armor: 2, wall: 'wood' },
+  stonewall:  { name: 'Stone Wall',  size: 1, hp: 400, sight: 1, cost: { stone: 3 }, buildTime: 6, armor: 6, wall: 'stone', masonBuilt: true },
+  gate:       { name: 'Gate',        size: 1, hp: 300, sight: 2, cost: { wood: 15 }, buildTime: 8, armor: 2, wall: 'wood', gate: true },
+  stonegate:  { name: 'Stone Gate',  size: 1, hp: 600, sight: 2, cost: { stone: 10, wood: 5 }, buildTime: 12, armor: 6, wall: 'stone', gate: true, masonBuilt: true },
+  // special sites: only placed in the map builder, can't be built, demolished or damaged – only claimed
+  tradeport:  { name: 'Trade Port',  short: 'Port', size: 2, hp: 800, sight: 6, cost: {}, buildTime: 30, armor: 3, special: true, workers: 2, trade: true },
+  castle:     { name: 'Abandoned Castle', short: 'Castle', size: 3, hp: 2000, sight: 7, cost: {}, buildTime: 60, armor: 5, special: true, loot: true },
+  magicschool:{ name: 'School of Magic', short: 'Magic', size: 2, hp: 1000, sight: 6, cost: {}, buildTime: 40, armor: 4, special: true, trains: ['mage', 'wizard'] },
 };
+export const SPECIAL_SITES = ['tradeport', 'castle', 'magicschool'];
+// stone version of each wooden wall part (upgrade by a Mason)
+export const WALL_UPGRADE = { palisade: 'stonewall', gate: 'stonegate' };
+// Trade port: base price in gold per unit; each unit bought raises that good's price by `rise`
+// (relative); it drifts back to base by `recover` every `recoverEvery` s. A trader carries up to `load`.
+export const TRADE = { goods: { food: 1, wood: 1, stone: 1.5, wool: 1.5, iron: 3 }, rise: 0.02, recover: 0.01, recoverEvery: 10, load: 15, wait: 3 };
+// Abandoned castle: default stock and guards (set per castle in the map builder); its cart hauls cartLoad per trip
+export const CASTLE = { stock: { wood: 300, stone: 200, gold: 150, iron: 50 }, guards: 4, cartLoad: 25, stockSizes: { small: 0.5, normal: 1, large: 2 } };
+// neutral guards attack anyone within `aggro` tiles of their post and never go further than `leash`
+export const GUARD = { aggro: 6, leash: 8 };
+// Gates: 1–3 touching tiles form one gate. 'close' mode shuts it (also for own units) while a rival unit is
+// within shutRange. Up to `posts` military units per gate: ranged ones stand on the wall (+rangeBonus,
+// damage × wallDamage), melee ones hold behind the gate and go out against rivals within `sally` tiles.
+export const GATE = { maxWidth: 3, posts: 4, shutRange: 3, rangeBonus: 1, wallDamage: 0.5, sally: 4 };
 
 // Order of the build menu for villagers
 export const BUILD_MENU = ['fishery', 'butcher', 'marker', 'house', 'farm', 'storehouse', 'lumberjack', 'mill', 'bakery', 'sheepfarm', 'weaver', 'chapel', 'ironmine', 'toolmaker', 'barracks', 'tower', 'towncenter'];
@@ -72,7 +103,7 @@ export const BUILD_GROUPS = [
   { id: 'food',  icon: '🌾', label: 'Food',     items: ['farm', 'mill', 'bakery', 'fishery', 'butcher'] },
   { id: 'cloth', icon: '🐑', label: 'Sheep',    items: ['sheepfarm', 'weaver', 'butcher'] },
   { id: 'tools', icon: '⛏️', label: 'Raw & tools', items: ['lumberjack', 'ironmine', 'toolmaker'] },
-  { id: 'army',  icon: '⚔️', label: 'Military', items: ['barracks', 'tower'] },
+  { id: 'army',  icon: '⚔️', label: 'Military', items: ['barracks', 'tower', 'masonyard'] },
 ];
 
 // Roads: units walk at `offroad` × speed on open ground, full speed on roads.
@@ -89,7 +120,7 @@ export const INTERACT = 0.6;       // tiles: how close a villager must be to gat
 // Territory radius (tiles from the building centre) claimed by each finished building, so the town
 // grows as you build. Most buildings must stand inside your territory; FREE_PLACE buildings may go
 // anywhere you have explored (big jumps). Buildings not listed claim TERRITORY_DEFAULT.
-export const TERRITORY = { towncenter: 10, storehouse: 7, chapel: 5, tower: 4, farm: 2, marker: 5 };
+export const TERRITORY = { towncenter: 10, storehouse: 7, chapel: 5, tower: 4, farm: 2, marker: 5, tradeport: 4, castle: 4, magicschool: 4, palisade: 0, stonewall: 0, gate: 0, stonegate: 0 };
 export const TERRITORY_DEFAULT = 3;
 export const HOUSE_TERRITORY = [3, 4, 5];
 // Watchmen patrolling between two Watch Towers claim a corridor: tower land radius on both sides of
@@ -120,7 +151,11 @@ export const GOALS = [
 
 export const PLAYER_COLORS = ['#2f6fdf', '#d6402f'];
 PLAYER_COLORS[-1] = '#9a8f7a';      // unclaimed buildings (custom maps)
-export const CLAIM = { time: 5, range: 1.5, guard: 5 }; // stand next to an unclaimed building for `time` s, no rival unit within `guard` tiles
+PLAYER_COLORS[-2] = '#5d6168';      // neutral castle guards
+export const NEUTRAL = -2;          // owner of neutral guards: they fight everyone
+// stand next to an unclaimed building for `time` s, no rival unit within `guard` tiles. Special sites can
+// be taken from their owner the same way in `reclaim` s. The AI looks for sites within aiRange / aiSpecial tiles.
+export const CLAIM = { time: 5, range: 1.5, guard: 5, reclaim: 10, aiRange: 22, aiSpecial: 30 };
 export const PLAYER_NAMES = ['You', 'Enemy'];
 
 export const RES_ICON = { food: '🍖', wood: '🪵', gold: '🪙', stone: '🪨', wheat: '🌾', flour: '🍚', bread: '🍞', iron: '⛓️', tools: '🛠️', wool: '🧶', cloth: '👕', sheep: '🐏', meat: '🥩', fish: '🐟', protein: '🐟' };
@@ -132,4 +167,4 @@ export const ROUTE_RANGE = 12;     // max distance (tiles, centre to centre) of 
 export const FETCH_MAX = 6;
 export const HUT_BUFFER = 45;      // wood a lumberjack hut holds before its loggers wait
 // What a villager working at a building is called (and how it is dressed)
-export const JOBS = { farm: 'Farmer', lumberjack: 'Logger', ironmine: 'Miner', mill: 'Miller', bakery: 'Baker', toolmaker: 'Smith', sheepfarm: 'Shepherd', weaver: 'Weaver', butcher: 'Butcher', fishery: 'Fisher' };        // goods a cart fetches from the storehouse per trip
+export const JOBS = { tradeport: 'Trader', masonyard: 'Mason', farm: 'Farmer', lumberjack: 'Logger', ironmine: 'Miner', mill: 'Miller', bakery: 'Baker', toolmaker: 'Smith', sheepfarm: 'Shepherd', weaver: 'Weaver', butcher: 'Butcher', fishery: 'Fisher' };        // goods a cart fetches from the storehouse per trip

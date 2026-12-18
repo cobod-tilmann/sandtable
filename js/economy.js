@@ -1,7 +1,7 @@
 // Anno-style economy: territory, residents in houses, consumption, taxes, house upgrades.
 // Runs inside sim.update(); no DOM access.
 import { NEED_GOODS, PATROL, HOUSE_TERRITORY, TC_GROWTH, HUT_BUFFER, MAP_W, MAP_H, BUILDINGS, TERRITORY, TERRITORY_DEFAULT, FREE_PLACE, HOUSE_TIERS, CONSUME, GROW_TIME, LEAVE_TIME, UPGRADE_TIME, PROD_BUFFER, CART_SPEED, CART_RANGE, IN_CAP, ROUTE_RANGE, FETCH_MAX, ROAD } from './config.js';
-import { passable } from './map.js';
+import { passable, passFor, GATE_SHUT } from './map.js';
 import { findPath } from './path.js';
 import { record } from './stats.js';
 import { speedAt, tread } from './roads.js';
@@ -387,13 +387,13 @@ export function nearestStore(state, b) {
 // Carts leave from the side of the building that gives the quickest trip (usually where a road
 // touches it), not from its middle.
 export function exitRoute(state, b, target) {
-  const goal = { x: target.tx, y: target.ty, w: target.size, h: target.size, adjacent: true };
+  const goal = { x: target.tx, y: target.ty, w: target.size, h: target.size, adjacent: true, owner: b.owner };
   const m = state.map;
   let best = null;
   for (let y = b.ty - 1; y <= b.ty + b.size; y++) for (let x = b.tx - 1; x <= b.tx + b.size; x++) {
     const edge = x === b.tx - 1 || x === b.tx + b.size || y === b.ty - 1 || y === b.ty + b.size;
     const corner = (x === b.tx - 1 || x === b.tx + b.size) && (y === b.ty - 1 || y === b.ty + b.size);
-    if (!edge || corner || !passable(m, x, y)) continue;
+    if (!edge || corner || !passFor(m, x, y, b.owner)) continue;
     const { path } = findPath(m, x + 0.5, y + 0.5, goal);
     let t = 0, px = x + 0.5, py = y + 0.5;
     for (const [qx, qy] of path) { t += Math.hypot(qx - px, qy - py) * (m.road[Math.floor(qy) * MAP_W + Math.floor(qx)] ? 1 : 1 / ROAD.offroad); px = qx; py = qy; }
@@ -407,7 +407,7 @@ export function exitRoute(state, b, target) {
 
 export const CORNER = 0.3; // tiles: how early movers turn towards the next waypoint
 
-function sendCart(state, b, kind, target, good, n) {
+export function sendCart(state, b, kind, target, good, n) {
   const { x, y, path } = exitRoute(state, b, target);
   const cart = { id: state.nextId++, kind, owner: b.owner, from: b.id, to: target.id, x, y, path, back: false, good, n };
   b.cart = cart.id;
@@ -490,6 +490,17 @@ export function updateProduction(state, dt) {
     let budget = dt;
     while (c.path.length && budget > 0) {
       const [px, py] = c.path[0];
+      const ptx = Math.floor(px), pty = Math.floor(py);
+      if (ptx !== Math.floor(c.x) || pty !== Math.floor(c.y)) {
+        if (!passFor(state.map, ptx, pty, c.owner)) {
+          // a wall went up on the way: plan again to where it is going
+          const to = alive(state, c.back ? c.from : c.to);
+          c.path = to ? findPath(state.map, c.x, c.y, { x: to.tx, y: to.ty, w: to.size, h: to.size, adjacent: true, owner: c.owner }).path : [];
+          if (!c.path.length || !passFor(state.map, Math.floor(c.path[0][0]), Math.floor(c.path[0][1]), c.owner)) { c.path = []; }
+          break;
+        }
+        if (state.map.gate[pty * MAP_W + ptx] & GATE_SHUT) break;       // own gate shut: wait
+      }
       const d = Math.hypot(px - c.x, py - c.y), v = CART_SPEED * speedAt(state.map, c.x, c.y);
       if (d < CORNER && c.path.length > 1) { c.path.shift(); continue; }   // start the turn a bit early: rounded bends
       if (d <= v * budget) { c.x = px; c.y = py; c.path.shift(); budget -= d / v; tread(state, c); }
@@ -503,7 +514,7 @@ export function updateProduction(state, dt) {
         if (target && inputsOf(target.type).includes(c.good) && isFull(target, c.good, c.n)) {
           // receiver is full: take the load on to the storehouse
           const store = nearestStore(state, target) || nearestStore(state, home || target);
-          if (store) { c.to = store.id; c.path = findPath(state.map, c.x, c.y, { x: store.tx, y: store.ty, w: store.size, h: store.size, adjacent: true }).path; continue; }
+          if (store) { c.to = store.id; c.path = findPath(state.map, c.x, c.y, { x: store.tx, y: store.ty, w: store.size, h: store.size, adjacent: true, owner: c.owner }).path; continue; }
         }
         if (target) receive(state, target, c.good, c.n);
         else state.players[c.owner].res[c.good] = (state.players[c.owner].res[c.good] || 0) + c.n; // target gone: still counts
@@ -518,7 +529,7 @@ export function updateProduction(state, dt) {
       }
       c.back = true;
       if (!home) { if (c.n) state.players[c.owner].res[c.good] += c.n; c.done = true; continue; }
-      c.path = findPath(state.map, c.x, c.y, { x: home.tx, y: home.ty, w: home.size, h: home.size, adjacent: true }).path;
+      c.path = findPath(state.map, c.x, c.y, { x: home.tx, y: home.ty, w: home.size, h: home.size, adjacent: true, owner: c.owner }).path;
     } else {
       c.done = true;
       if (home) { if (c.kind === 'fetch' && c.n) receive(state, home, c.good, c.n); home.cart = null; }

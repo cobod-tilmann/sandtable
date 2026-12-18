@@ -5,7 +5,8 @@
 //     bases: [[tx, ty], [tx, ty]],               // Town Center top-left tiles, player 0 (you) and 1
 //     terrain: RLE, res: RLE,                    // full layers, 64×64, run-length encoded [value, count, …]
 //     amt: { "i": amount, … }                    // only tiles whose amount differs from the default
-//     buildings: [[type, owner, tx, ty], …] }    // owner -1 = unclaimed, 0 = you, 1 = enemy
+//     buildings: [[type, owner, tx, ty, opts?], …] } // owner -1 = unclaimed, 0 = you, 1 = enemy;
+//                                                 // opts for special sites, e.g. castle { guards, stock }
 // A file always holds the whole map, so it loads the same whatever the generator does later.
 //
 // Map code (text to copy and paste): "STM1." + base64url(deflate(JSON)). When the map started from a
@@ -40,9 +41,17 @@ export function toFile(m) {
     format: 'sandtable-map', version: 1, name: m.name || 'Custom map', seed: m.seed ?? null, gen: GEN_VERSION, size: MAP_W,
     bases: m.bases.map(b => [b.tx, b.ty]),
     terrain: rle(m.terrain), res: rle(m.res), amt,
-    buildings: m.buildings.map(b => [b.type, b.owner, b.tx, b.ty]),
+    buildings: m.buildings.map(b => b.opts ? [b.type, b.owner, b.tx, b.ty, b.opts] : [b.type, b.owner, b.tx, b.ty]),
   };
 }
+
+// 6 hex digits of an FNV-1a hash of the file text: same map → same name, any change → a new one
+export function fingerprint(text) {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return (h >>> 0).toString(16).padStart(8, '0').slice(0, 6);
+}
+export const fileName = (name, json) => (name || 'map').replace(/[^\p{L}\p{N} _-]+/gu, '').trim().replace(/\s+/g, '-') + '-' + fingerprint(json) + '.sandtable-map.json';
 
 // file object (or decoded code) -> map data
 export function fromFile(f) {
@@ -65,7 +74,7 @@ export function fromFile(f) {
     name: f.name || 'Custom map', seed: f.seed ?? null,
     terrain, res, amt: Uint16Array.from(amt),
     bases: f.bases.map(([tx, ty]) => ({ tx, ty })),
-    buildings: (f.buildings || []).filter(b => BUILDINGS[b[0]]).map(([type, owner, tx, ty]) => ({ type, owner, tx, ty })),
+    buildings: (f.buildings || []).filter(b => BUILDINGS[b[0]]).map(([type, owner, tx, ty, opts]) => opts ? { type, owner, tx, ty, opts } : { type, owner, tx, ty }),
   };
 }
 
@@ -104,8 +113,16 @@ export function problems(m) {
   };
   m.bases.forEach((b, k) => mark(b.tx, b.ty, 3, 1000 + k, k ? 'The enemy start' : 'Your start'));
   m.buildings.forEach((b, k) => mark(b.tx, b.ty, BUILDINGS[b.type].size, k, BUILDINGS[b.type].name));
+  for (const b of m.buildings) if (BUILDINGS[b.type].trade && !atShore(m, b.tx, b.ty, BUILDINGS[b.type].size)) out.push('A Trade Port must stand at the shore (water next to it)');
   if (!out.length && !connectedBases(m.terrain, m.res, m.bases, occ)) out.push('There is no way over land between the two starts');
   return [...new Set(out)];
+}
+
+// water within one tile of the footprint
+export function atShore(m, tx, ty, s) {
+  for (let y = ty - 1; y <= ty + s; y++) for (let x = tx - 1; x <= tx + s; x++)
+    if (x >= 0 && y >= 0 && x < MAP_W && y < MAP_H && m.terrain[y * MAP_W + x] === 1) return true;
+  return false;
 }
 
 // ---- share code ----

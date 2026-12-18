@@ -1,8 +1,10 @@
 // Simple scripted computer opponent. Uses the same commands as the player.
-import { UNITS, BUILDINGS, POP_MAX } from './config.js';
+import { UNITS, BUILDINGS, POP_MAX, CLAIM, FANTASY_MAX, GATE, GUARD, MAP_W, MAP_H } from './config.js';
 import { basePos, findNearestResource } from './map.js';
 import { aiPave } from './roads.js';
-import { activeWorkers, workerSlots, cmdWork, cmdSetCrop, atPeace, cmdRepair, cmdTrain, cmdPlaceBuilding, cmdGather, cmdFarm, cmdMove, canPlace, canAfford, centerOf, distToRect, rectOf } from './sim.js';
+import { cmdDemolish, activeWorkers, workerSlots, cmdWork, cmdSetCrop, atPeace, cmdRepair, cmdTrain, cmdPlaceBuilding, cmdGather, cmdFarm, cmdMove, canPlace, canAfford, centerOf, distToRect, rectOf, fantasyCount } from './sim.js';
+import { guardsOf, cmdTradeOrder } from './sites.js';
+import { planWall, buildWall, wallProblem, cmdMakeGate, cmdPost, gateGroup, postedTo, cmdUpgradeWall, isGate } from './walls.js';
 
 const SHARE = { food: 0.5, wood: 0.32, gold: 0.18 };
 const ARMY_MAX = 30;
@@ -23,11 +25,19 @@ export function armyCap(state, p) {
   if (!atPeace(state)) return ARMY_MAX;
   let theirs = 0;
   for (const e of state.ents) {
-    if (e.owner === p || e.dead) continue;
+    if (e.owner === p || e.owner < 0 || e.dead) continue;
     if (e.kind === 'u' && UNITS[e.type].military) theirs++;
     else if (e.kind === 'b') theirs += e.queue.filter(q => UNITS[q.type].military).length;
   }
-  return Math.min(ARMY_MAX, Math.max(PEACE_ARMY_MIN, Math.ceil(theirs * PEACE_ARMY_RATIO)));
+  return Math.min(ARMY_MAX, Math.max(PEACE_ARMY_MIN, Math.ceil(theirs * PEACE_ARMY_RATIO)) + 2 * castleGuardsNear(state, p));
+}
+
+// guards of unclaimed castles near this side's Town Center (the AI raises extra troops to clear them)
+function castleGuardsNear(state, p) {
+  const tc = state.ents.find(e => e.type === 'towncenter' && e.owner === p && !e.dead);
+  if (!tc) return 0;
+  return state.ents.filter(e => e.type === 'castle' && !e.dead && e.owner < 0 && Math.hypot(centerOf(e)[0] - centerOf(tc)[0], centerOf(e)[1] - centerOf(tc)[1]) < CLAIM.aiSpecial)
+    .reduce((n, c) => n + guardsOf(state, c).length, 0);
 }
 
 export function aiUpdate(state, p, dt) {
@@ -55,7 +65,12 @@ function think(state, p, ai) {
   ai.claimT = (ai.claimT || 0) - 1;
   if (ai.claimT <= 0) {
     ai.claimT = 8;
-    const target = state.ents.filter(e => e.kind === 'b' && !e.dead && e.owner < 0 && Math.hypot(centerOf(e)[0] - base[0], centerOf(e)[1] - base[1]) < 22)
+    // unclaimed buildings near home; special sites a bit further out (and the rival's ones once at war);
+    // a castle only once its guards are gone
+    const range = e => BUILDINGS[e.type].special ? CLAIM.aiSpecial : CLAIM.aiRange;
+    const danger = unsafe(state);   // not into the reach of castle guards
+    const target = state.ents.filter(e => e.kind === 'b' && !e.dead && (e.owner < 0 || (BUILDINGS[e.type].special && e.owner !== p && !atPeace(state)))
+        && !(e.type === 'castle' && guardsOf(state, e).length) && !(danger && danger(...centerOf(e).map(Math.floor))) && Math.hypot(centerOf(e)[0] - base[0], centerOf(e)[1] - base[1]) < range(e))
       .sort((a, b) => Math.hypot(centerOf(a)[0] - base[0], centerOf(a)[1] - base[1]) - Math.hypot(centerOf(b)[0] - base[0], centerOf(b)[1] - base[1]))[0];
     const going = target && mine.some(u => u.kind === 'u' && u.task && u.task.k === 'move' && Math.hypot(u.task.x - centerOf(target)[0], u.task.y - centerOf(target)[1]) < 3);
     if (target && !going) {
@@ -66,6 +81,36 @@ function think(state, p, ai) {
     }
   }
 
+  // --- castle guards: clear them with the army when it is clearly stronger ---
+  ai.castleT = (ai.castleT || 0) - 1;
+  if (ai.castleT <= 0) {
+    ai.castleT = 10;
+    const c = state.ents.find(e => e.type === 'castle' && !e.dead && e.owner < 0 && guardsOf(state, e).length && Math.hypot(centerOf(e)[0] - base[0], centerOf(e)[1] - base[1]) < CLAIM.aiSpecial);
+    const home = army.filter(a => !a.task || a.task.k === 'move');
+    if (c && home.length >= Math.max(4, guardsOf(state, c).length * 2)) cmdMove(state, home.map(a => a.id), ...centerOf(c), true);
+  }
+
+  // --- trade port: buy what runs short ---
+  for (const port of bs.filter(b => b.type === 'tradeport')) {
+    ai.tradeT = (ai.tradeT || 0) - 1;
+    if (ai.tradeT > 0) break;
+    ai.tradeT = 10;
+    const open = Object.values(port.orders || {}).reduce((a, v) => a + v, 0);
+    if (open >= 30 || res.gold < 150) continue;
+    const need = [['food', 100], ['wood', 100], ['stone', 80], ...(has('toolmaker').length ? [['iron', 20]] : [])].filter(([g, n]) => (res[g] || 0) < n).sort((a, c) => (res[a[0]] || 0) / a[1] - (res[c[0]] || 0) / c[1])[0];
+    if (need) cmdTradeOrder(state, port.id, need[0], 15);
+  }
+  // --- school of magic: a Wizard, then Mages, up to the limit ---
+  for (const sc of bs.filter(b => b.type === 'magicschool')) {
+    if (sc.queue.length || fantasyCount(state, p) >= FANTASY_MAX || me.pop >= me.popCap) continue;
+    const wiz = mine.filter(u => u.type === 'wizard').length, mag = mine.filter(u => u.type === 'mage').length;
+    const type = wiz <= mag ? 'wizard' : 'mage';
+    if (canAfford(state, p, UNITS[type].cost)) cmdTrain(state, sc.id, type);
+  }
+
+  // --- walls: a palisade ring with two gates once there is an army; a Mason later turns it to stone ---
+  walls(state, p, ai, base, bs, army, vills, res);
+
   // --- villagers ---
   if (tc && tc.queue.length === 0 && vills.length < 28 && me.pop < me.popCap) cmdTrain(state, tc.id, 'villager');
 
@@ -74,7 +119,7 @@ function think(state, p, ai) {
   const room = me.popCap - me.pop;
   if (room <= 3 && me.popCap < POP_MAX && !building.some(b => b.type === 'house') && res.wood >= 30) build(state, p, 'house', base, vills, 4);
   else if (vills.length >= 8 && !has('storehouse').length && res.wood >= 100) {
-    const tree = findNearestResource(state.map, base[0], base[1], 'wood', 30);
+    const tree = findNearestResource(state.map, base[0], base[1], 'wood', 30, unsafe(state));
     if (tree) build(state, p, 'storehouse', [tree.tx, tree.ty], vills, 2);
   } else if (vills.length >= 10 && !has('barracks').length && res.wood >= 150) build(state, p, 'barracks', base, vills, 5);
   else if (has('barracks').some(b => b.done) && !has('tower').length && res.stone >= 100 && res.wood >= 25) build(state, p, 'tower', [base[0] - 5, base[1] + 5], vills, 0);
@@ -88,7 +133,7 @@ function think(state, p, ai) {
       if (!canAfford(state, p, BUILDINGS[t].cost)) break;
       if (t === 'ironmine' || t === 'lumberjack') {
         // next to the nearest iron deposit / forest (inside our territory)
-        const r = findNearestResource(state.map, base[0], base[1], t === 'ironmine' ? 'iron' : 'wood', 20);
+        const r = findNearestResource(state.map, base[0], base[1], t === 'ironmine' ? 'iron' : 'wood', 20, unsafe(state));
         if (r) build(state, p, t, [r.tx + 0.5, r.ty + 0.5], vills, t === 'ironmine' ? 0 : 2, t === 'ironmine' ? 0 : 1);
       } else build(state, p, t, base, vills, 4);
       break;
@@ -97,7 +142,8 @@ function think(state, p, ai) {
 
   // --- production: workers and wheat fields ---
   for (const b of bs) {
-    if (!b.done || !BUILDINGS[b.type].prod || activeWorkers(state, b).length >= workerSlots(b)) continue;
+    if (!b.done || !(BUILDINGS[b.type].prod || BUILDINGS[b.type].trade || BUILDINGS[b.type].mason) || activeWorkers(state, b).length >= workerSlots(b)) continue;
+    if (BUILDINGS[b.type].trade && activeWorkers(state, b).length >= 1) continue;   // one trader is enough for the AI
     const cand = vills.filter(v => !v.task || v.task.k === 'gather' && v.task.res === 'wood');
     if (!cand.length) break;
     const [cx, cy] = centerOf(b);
@@ -139,7 +185,7 @@ function think(state, p, ai) {
     if (pick === 'food' && assignFood(state, p, v, base, bs, res)) { counts.food++; continue; }
     if (pick === 'food') pick = 'wood';
     const from = pick === 'wood' && has('storehouse').find(b => b.done) ? centerOf(has('storehouse').find(b => b.done)) : base;
-    const t = findNearestResource(state.map, from[0], from[1], pick, 40);
+    const t = findNearestResource(state.map, from[0], from[1], pick, 40, unsafe(state));
     if (t) { cmdGather(state, [v.id], t.tx, t.ty); counts[pick]++; }
   }
 
@@ -189,6 +235,69 @@ function think(state, p, ai) {
   }
 }
 
+// resource tiles near neutral castle guards are off limits for gatherers
+function unsafe(state) {
+  const posts = state.ents.filter(u => u.kind === 'u' && !u.dead && u.guardOf && u.task).map(u => u.task.k === 'guard' ? [u.task.x, u.task.y] : u.task.resume ? [u.task.resume.x, u.task.resume.y] : [u.x, u.y]);
+  if (!posts.length) return undefined;
+  const r = GUARD.aggro + 2;
+  return (x, y) => posts.some(([px, py]) => Math.hypot(x + 0.5 - px, y + 0.5 - py) < r);
+}
+
+function walls(state, p, ai, base, bs, army, vills, res) {
+  if (!ai.wall && army.length >= 3 && bs.some(b => b.type === 'barracks' && b.done) && res.wood >= 220) {
+    ai.wall = { gates: [] };
+    const R = 9, [cx, cy] = [Math.floor(base[0]), Math.floor(base[1])];
+    const clamp = (x, y) => [Math.max(1, Math.min(MAP_W - 2, x)), Math.max(1, Math.min(MAP_H - 2, y))];
+    // a free tile near a corner of the ring
+    const corner = (x, y) => { [x, y] = clamp(x, y); for (let r = 0; r < 4; r++) for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) if (!wallProblem(state, p, x + dx, y + dy)) return [x + dx, y + dy]; return null; };
+    const cs = [corner(cx - R, cy - R), corner(cx + R, cy - R), corner(cx + R, cy + R), corner(cx - R, cy + R)];
+    if (cs.some(c => !c)) return;
+    for (let k = 0; k < 4; k++) {
+      const plan = planWall(state, p, cs[k], cs[(k + 1) % 4], 'wood');
+      if (plan.tiles) buildWall(state, p, plan);
+    }
+    // two gates, 2 tiles wide: on the side facing the middle of the map and on the opposite side
+    const toMid = [MAP_W / 2 - cx, MAP_H / 2 - cy], horiz = Math.abs(toMid[0]) < Math.abs(toMid[1]);
+    for (const s of [1, -1]) {
+      const sgn = s * Math.sign(horiz ? toMid[1] : toMid[0]) || s;
+      const [gx, gy] = horiz ? [cx, cy + sgn * R] : [cx + sgn * R, cy];
+      // the wall tile nearest that spot, and its neighbour along the wall
+      const w = state.ents.filter(e => e.kind === 'b' && e.owner === p && !e.dead && BUILDINGS[e.type].wall).sort((a, c) => Math.hypot(a.tx - gx, a.ty - gy) - Math.hypot(c.tx - gx, c.ty - gy))[0];
+      if (!w) continue;
+      if (!isGate(w)) cmdMakeGate(state, p, w.id);
+      const g = state.byId.get(state.map.occ[w.ty * MAP_W + w.tx]);
+      const nb = g && [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dy]) => state.byId.get(state.map.occ[(g.ty + dy) * MAP_W + g.tx + dx])).find(o => o && o.owner === p && BUILDINGS[o.type].wall && !BUILDINGS[o.type].gate);
+      if (nb) cmdMakeGate(state, p, nb.id);
+      if (g) ai.wall.gates.push(g.id);
+    }
+  }
+  if (!ai.wall) return;
+  // wall foundations nobody can reach (e.g. a pocket by the map edge): cancel them
+  for (const b of state.ents) if (b.kind === 'b' && b.owner === p && !b.dead && !b.done && BUILDINGS[b.type].wall && b.skipT) cmdDemolish(state, p, b.id);
+  // a couple of soldiers on each gate once the army is big enough
+  ai.postT = (ai.postT || 0) - 1;
+  if (ai.postT <= 0 && army.length >= 5) {
+    ai.postT = 15;
+    for (const gid of ai.wall.gates) {
+      const g = state.byId.get(gid);
+      if (!g || g.dead || !g.done) continue;
+      const group = gateGroup(state, g), have = postedTo(state, group).length;
+      if (have >= 2) continue;
+      const idle = army.filter(a => !a.task && !UNITS[a.type].fantasy).slice(0, 2 - have);
+      if (idle.length) cmdPost(state, idle.map(a => a.id), g.id);
+    }
+  }
+  // Mason's Yard once there is stone, then upgrade the wall bit by bit
+  const yard = bs.find(b => b.type === 'masonyard');
+  if (!yard && res.stone >= 120 && res.wood >= 120 && !bs.some(b => !b.done && b.type === 'masonyard')) build(state, p, 'masonyard', base, vills, 3);
+  ai.upT = (ai.upT || 0) - 1;
+  if (yard && yard.done && ai.upT <= 0 && res.stone >= 200) {
+    ai.upT = 20;
+    const wood = state.ents.find(e => e.kind === 'b' && e.owner === p && !e.dead && e.done && BUILDINGS[e.type].wall === 'wood' && !e.upgrade);
+    if (wood) cmdUpgradeWall(state, p, wood.id, Math.floor((res.stone - 150) / 3));
+  }
+}
+
 function repairs(state, p, bs, vills) {
   const damaged = bs.filter(b => b.done && b.type !== 'farm' && b.hp < BUILDINGS[b.type].hp);
   const repairers = id => vills.filter(v => v.task && v.task.k === 'repair' && v.task.id === id);
@@ -221,12 +330,12 @@ function repairs(state, p, bs, vills) {
 }
 
 function enemyTarget(state, p) {
-  const enemy = state.ents.filter(e => e.owner === 1 - p && !e.dead && e.kind === 'b');
+  const enemy = state.ents.filter(e => e.owner === 1 - p && !e.dead && e.kind === 'b' && !BUILDINGS[e.type].special && !BUILDINGS[e.type].wall);
   return enemy.find(e => e.type === 'towncenter') || enemy[0] || state.ents.find(e => e.owner === 1 - p && !e.dead);
 }
 
 function assignFood(state, p, v, base, bs, res) {
-  const berry = findNearestResource(state.map, base[0], base[1], 'food', 14);
+  const berry = findNearestResource(state.map, base[0], base[1], 'food', 14, unsafe(state));
   if (berry) { cmdGather(state, [v.id], berry.tx, berry.ty); return true; }
   const free = bs.find(b => b.type === 'farm' && b.done && (b.food > 0 || res.wood >= 60) && (!b.farmer || !state.byId.get(b.farmer) || state.byId.get(b.farmer).task?.id !== b.id));
   if (free) { cmdFarm(state, [v.id], free.id); return true; }

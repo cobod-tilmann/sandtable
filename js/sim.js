@@ -1,7 +1,9 @@
 // Game simulation: state, entities, commands and the per-frame update.
 // No DOM access here, so it can also run headless (node) for testing.
-import { CLAIM, ROAD, DEMOLISH, PATROL, JOBS, HUT_BUFFER, IN_CAP, GOALS, MAP_W, MAP_H, UNITS, BUILDINGS, TILE_RES, R, CARRY, FARM_RATE, START_RES, POP_MAX, INTERACT, HELP_RADIUS, RES_TYPES } from './config.js';
-import { generateMap, passable, idx, inBounds, basePos, findNearestResource } from './map.js';
+import { CLAIM, ROAD, DEMOLISH, PATROL, JOBS, HUT_BUFFER, IN_CAP, GOALS, MAP_W, MAP_H, UNITS, BUILDINGS, TILE_RES, R, CARRY, FARM_RATE, START_RES, POP_MAX, INTERACT, HELP_RADIUS, RES_TYPES, NEUTRAL, FANTASY_MAX, GATE, GUARD } from './config.js';
+import { generateMap, passable, passFor, ownGate, GATE_SHUT, ensureWallLayers, idx, inBounds, basePos, findNearestResource } from './map.js';
+import { initSite, guardsOf, doGuard, doTradeJob, updateSites, castSpells, updateFireball, onSiteFlip, lootGood } from './sites.js';
+import { updateWalls, doPost, doMasonJob, gateGroup, breachTarget, isPostedAt, stepOff, nextWallJob, refreshGate } from './walls.js';
 import { findPath } from './path.js';
 import { toGameMap } from './mapfile.js';
 import { record } from './stats.js';
@@ -27,7 +29,7 @@ export function newGame(seed = (Math.random() * 1e9) | 0, { aiMode = 'aggressive
     fogT: 0, checkT: 0,
     winner: -1,
     aiMode, provoked: false, goal,
-    territoryDirty: true, carts: [], corridors: {},
+    territoryDirty: true, carts: [], corridors: {}, fx: [],
     events: [], dirtyTiles: [],
     ai: null,
   };
@@ -40,7 +42,7 @@ export function newGame(seed = (Math.random() * 1e9) | 0, { aiMode = 'aggressive
     tc.rally = null;
   }
   // buildings placed in the map builder (unclaimed ones belong to nobody until claimed)
-  for (const b of (mapData && mapData.buildings) || []) addBuilding(state, b.type, b.owner, b.tx, b.ty, true);
+  for (const b of (mapData && mapData.buildings) || []) { const e = addBuilding(state, b.type, b.owner, b.tx, b.ty, true); if (BUILDINGS[b.type].special) initSite(state, e, b.opts || {}); }
   recountPop(state);
   updateFog(state);
   return state;
@@ -72,15 +74,17 @@ export function deserialize(json) {
     road: d.map.road ? Uint8Array.from(d.map.road) : undefined, wear: d.map.wear ? Uint8Array.from(d.map.wear) : undefined,
   };
   ensureRoadLayers(d.map);
+  ensureWallLayers(d.map);
   d.explored = Uint8Array.from(d.explored);
   d.visible = new Uint8Array(n);
   d.byId = new Map();
-  d.events = []; d.dirtyTiles = []; d.projectiles = d.projectiles || []; d.carts = d.carts || [];
+  d.events = []; d.dirtyTiles = []; d.projectiles = d.projectiles || []; d.carts = d.carts || []; d.fx = d.fx || [];
   for (const p of d.players) for (const g of ['wheat', 'flour', 'bread', 'iron', 'tools', 'wool', 'cloth', 'sheep', 'meat', 'fish']) p.res[g] = p.res[g] || 0;
   for (const e of d.ents) {
     d.byId.set(e.id, e);
     if (e.kind === 'b') markFootprint(d, e, true);
   }
+  for (const e of d.ents) if (BUILDINGS[e.type] && BUILDINGS[e.type].gate) refreshGate(d, e);
   // v0.2.24: sheep farms no longer switch between wool and sheep – relink old 'butcher' farms to a weaver too
   for (const e of d.ents) if (e.type === 'sheepfarm' && e.raise !== undefined) { delete e.raise; autoLink(d, e); }
   recountPop(d);
@@ -141,13 +145,18 @@ export function addBuilding(state, type, owner, tx, ty, done = false) {
   return b;
 }
 
-function markFootprint(state, b, on) {
-  const walk = BUILDINGS[b.type].walkable;
+export function markFootprint(state, b, on) {
+  const def = BUILDINGS[b.type], walk = def.walkable;
   for (let y = b.ty; y < b.ty + b.size; y++) for (let x = b.tx; x < b.tx + b.size; x++) {
     const i = idx(x, y);
     state.map.occ[i] = on ? b.id : 0;
     state.map.block[i] = on && !walk ? 1 : 0;
+    if (state.map.wall) {
+      state.map.wall[i] = on && def.wall ? 1 : 0;
+      state.map.gate[i] = on && def.gate && b.owner >= 0 ? 1 + b.owner : 0;
+    }
   }
+  if (def.wall) state.wallsVersion = (state.wallsVersion || 0) + 1;
 }
 
 export const rectOf = b => ({ x: b.tx, y: b.ty, w: b.size, h: b.size });
@@ -157,10 +166,12 @@ export function distToRect(x, y, r) {
   const dy = Math.max(r.y - y, 0, y - (r.y + r.h));
   return Math.hypot(dx, dy);
 }
+export const isSpecial = b => !!(b && b.kind === 'b' && BUILDINGS[b.type].special);
+export const isWallPart = b => !!(b && b.kind === 'b' && BUILDINGS[b.type].wall);
 export const centerOf = e => e.kind === 'u' ? [e.x, e.y] : [e.tx + e.size / 2, e.ty + e.size / 2];
 export const maxHp = e => (e.kind === 'u' ? UNITS : BUILDINGS)[e.type].hp;
 
-function nearestFreeTile(map, x, y, maxR = 12) {
+export function nearestFreeTile(map, x, y, maxR = 12) {
   for (let r = 0; r <= maxR; r++) {
     for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
       if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
@@ -170,7 +181,7 @@ function nearestFreeTile(map, x, y, maxR = 12) {
   return null;
 }
 
-function kill(state, e) {
+export function kill(state, e) {
   e.hp = 0; e.dead = true;
   if (e.kind === 'b') { markFootprint(state, e, false); state.territoryDirty = true; }
   state.events.push({ type: 'death', kind: e.kind, owner: e.owner, x: centerOf(e)[0], y: centerOf(e)[1] });
@@ -193,7 +204,7 @@ export function canAfford(state, owner, cost) {
   const r = state.players[owner].res;
   return Object.entries(cost).every(([k, v]) => r[k] >= v);
 }
-function pay(state, owner, cost, sign = 1, what = 'Construction') {
+export function pay(state, owner, cost, sign = 1, what = 'Construction') {
   const r = state.players[owner].res;
   for (const [k, v] of Object.entries(cost)) { r[k] -= v * sign; record(state, owner, 'used', k, v * sign, what); }
 }
@@ -270,10 +281,22 @@ export function cmdTrain(state, bid, utype) {
   if (b.demolishing) return { ok: false, reason: 'Being demolished' };
   const def = UNITS[utype];
   if (b.queue.length >= 5) return { ok: false, reason: 'Queue full' };
+  if (def.fantasy && fantasyCount(state, b.owner) >= FANTASY_MAX) return { ok: false, reason: `At most ${FANTASY_MAX} magic units (Mages and Wizards together)` };
   if (!canAfford(state, b.owner, def.cost)) return { ok: false, reason: 'Not enough ' + missing(state, b.owner, def.cost).join(' & ') };
   pay(state, b.owner, def.cost, 1, 'Training');
   b.queue.push({ type: utype, t: 0 });
   return { ok: true };
+}
+
+// magic units alive or in training for a side (FANTASY_MAX in total)
+export function fantasyCount(state, owner) {
+  let n = 0;
+  for (const e of state.ents) {
+    if (e.dead || e.owner !== owner) continue;
+    if (e.kind === 'u' && UNITS[e.type].fantasy) n++;
+    else if (e.kind === 'b') n += e.queue.filter(q => UNITS[q.type].fantasy).length;
+  }
+  return n;
 }
 
 // Demolish an own building. A foundation (not finished) refunds its full cost; a finished
@@ -287,6 +310,7 @@ export const demolishTime = b => Math.max(DEMOLISH.minTime, (BUILDINGS[b.type].b
 export function cmdDemolish(state, owner, bid) {
   const b = get(state, bid);
   if (!b || b.kind !== 'b' || b.dead || b.owner !== owner) return 'Not your building';
+  if (BUILDINGS[b.type].special) return 'Special sites can\'t be demolished – they can only change hands';
   if (b.type === 'towncenter' && b.done && !state.ents.some(e => e !== b && !e.dead && e.owner === owner && e.type === 'towncenter' && e.done)) return 'You can\'t demolish your last Town Center';
   while (b.queue && b.queue.length) cmdCancelTrain(state, bid, b.queue.length - 1);
   if (!b.done) { removeBuilding(state, b); return null; }
@@ -313,9 +337,9 @@ export function cmdPave(state, ids, owner) {
   for (const u of clearQueues(units(state, ids))) if (u.type === 'villager') { u.task = { k: 'road', owner }; u.path = null; }
 }
 
-function removeBuilding(state, b) {
+export function removeBuilding(state, b, refund = true) {
   const pl = state.players[b.owner];
-  for (const [k, v] of Object.entries(demolishRefund(b))) pl.res[k] = (pl.res[k] || 0) + v;
+  if (refund) for (const [k, v] of Object.entries(demolishRefund(b))) pl.res[k] = (pl.res[k] || 0) + v;
   if (b.out && BUILDINGS[b.type].prod) { const g = outputOf(b); if (g) pl.res[g] = (pl.res[g] || 0) + Math.floor(b.out); }
   for (const [k, v] of Object.entries(b.inStock || {})) pl.res[k] = (pl.res[k] || 0) + Math.floor(v);
   b.out = 0; b.inStock = {};
@@ -324,14 +348,14 @@ function removeBuilding(state, b) {
   state.territoryDirty = true;
   for (const u of state.ents) if (u.kind === 'u' && u.task && (u.task.id === b.id || u.task.drop === b.id)) endJob(u);
   recountPop(state);
-  state.events.push({ type: 'demolished', owner: b.owner, building: b.type, done: b.done, x: centerOf(b)[0], y: centerOf(b)[1] });
+  if (refund) state.events.push({ type: 'demolished', owner: b.owner, building: b.type, done: b.done, x: centerOf(b)[0], y: centerOf(b)[1] });
 }
 
 // ---- jobs that need a villager: paving road tiles and demolishing ----
 // A job borrows the nearest free villager (idle ones first). A borrowed gatherer goes back
 // to gathering afterwards. Assigned workers (farmers, millers, ...) are never borrowed.
-function endJob(u) { u.task = u.task && u.task.resume || null; u.path = null; }
-const BUSY = new Set(['build', 'repair', 'road', 'demolish', 'attack', 'move', 'drop']);
+export function endJob(u) { u.task = u.task && u.task.resume || null; u.path = null; }
+const BUSY = new Set(['build', 'repair', 'road', 'demolish', 'attack', 'move', 'drop', 'loot']);
 function recruit(state, owner, x, y) {
   let best = null, bd = Infinity;
   for (const u of state.ents) {
@@ -352,6 +376,16 @@ function dispatchJobs(state, now = false) {
     if (b.kind !== 'b' || b.dead || !b.demolishing || on('demolish', u => u.task.id === b.id)) continue;
     const u = recruit(state, b.owner, ...centerOf(b));
     if (u) u.task = { k: 'demolish', id: b.id, resume: u.task && u.task.k === 'gather' ? u.task : null };
+  }
+  // wooden wall foundations: up to 2 borrowed villagers per side work along the wall
+  for (const owner of [0, 1]) {
+    const busy = state.ents.filter(u => u.kind === 'u' && !u.dead && u.owner === owner && u.task && u.task.k === 'build' && u.task.wall).length;
+    if (busy >= 2) continue;
+    const todo = state.ents.find(b => b.kind === 'b' && !b.dead && !b.done && b.owner === owner && BUILDINGS[b.type].wall && !BUILDINGS[b.type].masonBuilt && !(b.skipT && state.time - b.skipT < 30)
+      && !state.ents.some(u => u.kind === 'u' && !u.dead && u.task && u.task.k === 'build' && u.task.id === b.id));
+    if (!todo) continue;
+    const u = recruit(state, owner, ...centerOf(todo));
+    if (u) { u.task = { k: 'build', id: todo.id, wall: true, resume: u.task && u.task.k === 'gather' ? u.task : null }; u.path = null; }
   }
   for (const owner of [0, 1]) {
     const jobs = (state.roadJobs || []).filter(j => j.owner === owner);
@@ -398,9 +432,9 @@ export function cmdCancelTrain(state, bid, i) {
   b.queue.splice(i, 1);
 }
 
-function units(state, ids) { return ids.map(id => get(state, id)).filter(u => u && u.kind === 'u' && !u.dead); }
+export function units(state, ids) { return ids.map(id => get(state, id)).filter(u => u && u.kind === 'u' && !u.dead); }
 // a new order replaces the build queue (cmdQueueBuild is the exception)
-function clearQueues(us) { for (const u of us) u.buildQueue = []; return us; }
+export function clearQueues(us) { for (const u of us) u.buildQueue = []; return us; }
 
 export function cmdStop(state, ids) { for (const u of clearQueues(units(state, ids))) { u.task = null; u.path = null; } }
 
@@ -444,6 +478,8 @@ export function cmdGather(state, ids, tx, ty) {
 // Repair a damaged, finished building. Costs half the building's price for a full repair, paid as you go.
 export const REPAIR_COST_FACTOR = 0.5;
 export function cmdRepair(state, ids, bid) {
+  const b = get(state, bid);
+  if (b && BUILDINGS[b.type].masonBuilt) return 'mason';
   for (const u of units(state, ids)) {
     if (u.type !== 'villager') continue;
     u.task = { k: 'repair', id: bid }; u.path = null;
@@ -477,6 +513,8 @@ export function cmdSetResow(state, fid, on) {
 }
 
 export function cmdBuild(state, ids, bid) {
+  const b = get(state, bid);
+  if (b && BUILDINGS[b.type].masonBuilt) return 'mason';   // stone walls: only Masons build them
   for (const u of units(state, ids)) {
     if (u.type !== 'villager') continue;
     u.task = { k: 'build', id: bid }; u.path = null; u.buildQueue = [];
@@ -503,6 +541,7 @@ export const workerSlots = b => BUILDINGS[b.type].workers || 1;
 // "locked" in the UI: they ignore normal orders until released.
 export function jobOf(state, u) {
   if (!u.task) return null;
+  if (u.task.k === 'post' || (u.task.k === 'attack' && u.task.resume && u.task.resume.k === 'post')) return 'Gate guard';
   if (u.type === 'watchman') return u.task.k === 'patrol' || (u.task.k === 'attack' && u.task.resume && u.task.resume.k === 'patrol') ? 'Watchman' : null;
   if (u.type !== 'villager') return null;
   if (u.task.k === 'farm') return 'Farmer';
@@ -513,7 +552,8 @@ export function jobOf(state, u) {
 export function cmdWork(state, ids, bid) {
   const b = get(state, bid);
   const vs = clearQueues(units(state, ids)).filter(u => u.type === 'villager');
-  if (!b || !BUILDINGS[b.type].prod || !vs.length) return 0;
+  if (!b || !(BUILDINGS[b.type].prod || BUILDINGS[b.type].trade || BUILDINGS[b.type].mason) || !vs.length) return 0;
+  if (b.owner !== vs[0].owner) return vs.length;
   const [cx, cy] = centerOf(b);
   const sites = state.ents.filter(e => e.type === b.type && e.owner === b.owner && e.done && !e.dead && !e.demolishing && (e === b || Math.hypot(centerOf(e)[0] - cx, centerOf(e)[1] - cy) < 12))
     .sort((a, c) => (a === b ? -1 : c === b ? 1 : Math.hypot(centerOf(a)[0] - cx, centerOf(a)[1] - cy) - Math.hypot(centerOf(c)[0] - cx, centerOf(c)[1] - cy)));
@@ -591,7 +631,18 @@ export function cmdDropoff(state, ids, bid) {
 }
 
 export function cmdAttack(state, ids, tid) {
+  const t = get(state, tid);
+  if (isSpecial(t)) { const [cx, cy] = centerOf(t); cmdMove(state, ids, cx, cy); return 'claim'; }
   for (const u of clearQueues(units(state, ids))) { u.task = { k: 'attack', id: tid }; u.path = null; }
+}
+
+// Villagers carry goods out of a claimed castle to the nearest storehouse
+export function cmdLoot(state, ids, bid) {
+  const b = get(state, bid);
+  if (!b || b.type !== 'castle' || !lootGood(b)) return 0;
+  let n = 0;
+  for (const u of clearQueues(units(state, ids))) if (u.type === 'villager' && u.owner === b.owner) { u.task = { k: 'loot', id: bid, ph: 'go' }; u.path = null; n++; }
+  return n;
 }
 
 // ---------- update ----------
@@ -606,6 +657,9 @@ export function update(state, dt) {
   }
   separate(state, dt);
   updateProjectiles(state, dt);
+  updateSites(state, dt);
+  updateWalls(state, dt);
+  if (state.fx && state.fx.length) state.fx = state.fx.filter(f => (f.t += dt) < (f.life || 1));
   updateEconomy(state, dt);
   updateProduction(state, dt);
   updateWear(state, dt);
@@ -623,19 +677,27 @@ export function update(state, dt) {
 
 // Unclaimed buildings (custom maps): the side with a unit next to it for CLAIM.time seconds,
 // and no rival unit within CLAIM.guard tiles, takes it over.
+// Special sites can also be taken from their owner: rival units next to it for CLAIM.reclaim seconds,
+// none of the owner's units within CLAIM.guard tiles. A castle can't be claimed while its guards live.
+export const claimTime = b => b.owner >= 0 ? CLAIM.reclaim : CLAIM.time;
 function updateClaims(state, dt) {
   for (const b of state.ents) {
-    if (b.kind !== 'b' || b.dead || b.owner >= 0) continue;
+    if (b.kind !== 'b' || b.dead || (b.owner >= 0 && !BUILDINGS[b.type].special)) continue;
+    if (b.type === 'castle' && guardsOf(state, b).length) { b.claim = null; continue; }
     const r = rectOf(b);
     const near = state.ents.filter(u => u.kind === 'u' && !u.dead && distToRect(u.x, u.y, r) <= CLAIM.guard);
     const at = new Set(near.filter(u => distToRect(u.x, u.y, r) <= CLAIM.range).map(u => u.owner));
     const sides = new Set(near.map(u => u.owner));
     if (at.size !== 1 || sides.size !== 1) { b.claim = null; continue; }
     const p = [...at][0];
+    if (p < 0 || p === b.owner) { b.claim = null; continue; }
     if (!b.claim || b.claim.p !== p) b.claim = { p, t: 0 };
     b.claim.t += dt;
-    if (b.claim.t >= CLAIM.time) {
+    if (b.claim.t >= claimTime(b)) {
+      const from = b.owner;
+      if (from >= 0) onSiteFlip(state, b);
       b.owner = p; b.claim = null;
+      if (from >= 0) state.events.push({ type: 'lostSite', owner: from, building: b.type });
       if (b.type === 'house') initHouse(b);
       state.territoryDirty = true; autoLink(state, b); recountPop(state);
       state.events.push({ type: 'claimed', owner: p, building: b.type, x: centerOf(b)[0], y: centerOf(b)[1] });
@@ -682,14 +744,14 @@ export function isVisibleTo0(state, e) {
 // ---- movement ----
 
 // Move unit towards a rect until within range. Returns 'arrived' | 'moving' | 'fail'.
-function approach(state, u, rect, range, dt, moving = false) {
+export function approach(state, u, rect, range, dt, moving = false) {
   const d = distToRect(u.x, u.y, rect);
   if (d <= range) { u.path = null; return 'arrived'; }
   const key = rect.x + ',' + rect.y + ',' + rect.w;
   u.repath -= dt;
   if (!u.path || u.pathKey !== key && (!moving || u.repath <= 0)) {
     // range 0 = walk onto the rect (findPath falls back to "adjacent" if it is fully blocked)
-    const { path, reached } = findPath(state.map, u.x, u.y, { ...rect, adjacent: range > 0.01 });
+    const { path, reached } = findPath(state.map, u.x, u.y, { ...rect, adjacent: range > 0.01, owner: u.owner });
     u.path = path; u.pathKey = key; u.reached = reached; u.repath = 0.6;
   }
   if (!u.path.length) {
@@ -703,7 +765,7 @@ function approach(state, u, rect, range, dt, moving = false) {
   return 'moving';
 }
 
-function stepTowards(u, x, y, dt) {
+export function stepTowards(u, x, y, dt) {
   u.moving = true;
   const dx = x - u.x, dy = y - u.y, d = Math.hypot(dx, dy);
   const s = UNITS[u.type].speed * speedAt(state0.map, u.x, u.y) * dt;
@@ -715,8 +777,17 @@ function stepTowards(u, x, y, dt) {
 
 function followPath(u, dt) {
   let budget = dt;
+  const map = state0.map;
   while (u.path.length && budget > 0) {
     const [px, py] = u.path[0];
+    const ptx = Math.floor(px), pty = Math.floor(py);
+    if (ptx !== Math.floor(u.x) || pty !== Math.floor(u.y)) {
+      const i = idx(ptx, pty);
+      // a wall went up on the way: plan again
+      if (!passFor(map, ptx, pty, u.owner)) { u.path = null; u.moving = true; return; }
+      // own gate shut (enemies near): wait at it, unless posted to this gate
+      if (map.gate[i] & GATE_SHUT && !isPostedAt(u, map.occ[i])) { u.waitGate = true; return; }
+    }
     const d = Math.hypot(px - u.x, py - u.y);
     if (d < CORNER && u.path.length > 1) { u.path.shift(); continue; } // start the turn a bit early: rounded bends
     const v = UNITS[u.type].speed * speedAt(state0.map, u.x, u.y), s = v * budget;
@@ -768,9 +839,11 @@ function updateUnit(state, u, dt) {
     u.boat = false; u.path = null;
   }
   u.cd = Math.max(0, u.cd - dt);
-  u.moving = false; u.working = false;
+  u.moving = false; u.working = false; u.waitGate = false;
+  if (u.onWall && !(u.task && u.task.k === 'post')) stepOff(state, u);
+  if (def.fantasy) castSpells(state, u, dt);
   const t = u.task;
-  if (!t) { idleBehaviour(state, u, dt); return; }
+  if (!t) { if (u.owner === NEUTRAL) return; idleBehaviour(state, u, dt); return; }
   switch (t.k) {
     case 'move': {
       const r = approach(state, u, { x: Math.floor(t.x), y: Math.floor(t.y), w: 1, h: 1 }, 0, dt);
@@ -796,13 +869,17 @@ function updateUnit(state, u, dt) {
       u.scan -= dt;
       if (u.scan <= 0) {
         u.scan = 0.4;
-        const enemy = u.owner === 1 && atPeace(state) ? null : findEnemy(state, u, def.sight, true);
+        const enemy = findEnemy(state, u, def.sight, true, u.owner === 1 && atPeace(state));
         if (enemy) { u.task = { k: 'attack', id: enemy.id, resume: t }; u.path = null; break; }
       }
       const r = approach(state, u, { x: Math.floor(t.x), y: Math.floor(t.y), w: 1, h: 1 }, 0.3, dt);
+      if (r === 'fail') { breach(state, u, { x: Math.floor(t.x), y: Math.floor(t.y), w: 1, h: 1 }, t); break; }
       if (r !== 'moving') u.task = null;
       break;
     }
+    case 'guard': doGuard(state, u, t, dt); break;
+    case 'post': doPost(state, u, t, dt); break;
+    case 'loot': doLoot(state, u, t, dt); break;
     case 'attack': doAttack(state, u, t, dt); break;
     case 'gather': doGather(state, u, t, dt); break;
     case 'farm': doFarm(state, u, t, dt); break;
@@ -823,19 +900,21 @@ function updateUnit(state, u, dt) {
 }
 
 function idleBehaviour(state, u, dt) {
-  if (!UNITS[u.type].military || atPeace(state)) return;
+  if (!UNITS[u.type].military) return;
   u.scan -= dt;
   if (u.scan > 0) return;
   u.scan = 0.5;
-  const enemy = findEnemy(state, u, UNITS[u.type].sight, true);
+  // at peace only neutral guards are fair game
+  const enemy = findEnemy(state, u, UNITS[u.type].sight, true, atPeace(state));
   if (enemy) { u.task = { k: 'attack', id: enemy.id, resume: { k: 'move', x: u.x, y: u.y }, leash: 1 }; u.path = null; }
 }
 
-function findEnemy(state, u, range, includeBuildings) {
+export function findEnemy(state, u, range, includeBuildings, neutralOnly = false) {
   let best = null, bestD = Infinity;
   for (const e of state.ents) {
-    if (e.dead || e.owner === u.owner || e.owner < 0) continue;   // unclaimed buildings are nobody's enemy
-    if (e.kind === 'b' && (!includeBuildings || e.type === 'farm')) continue;
+    if (e.dead || e.owner === u.owner || e.owner === -1) continue;   // unclaimed buildings are nobody's enemy
+    if (neutralOnly && e.owner !== NEUTRAL) continue;
+    if (e.kind === 'b' && (!includeBuildings || e.type === 'farm' || e.owner < 0 || BUILDINGS[e.type].special || BUILDINGS[e.type].wall)) continue; // walls only when in the way
     const d = e.kind === 'u' ? Math.hypot(e.x - u.x, e.y - u.y) : distToRect(u.x, u.y, rectOf(e)) + 3; // prefer units
     if (d < bestD && d <= range + (e.kind === 'b' ? 3 : 0)) { best = e; bestD = d; }
   }
@@ -851,19 +930,19 @@ function doAttack(state, u, t, dt) {
     return;
   }
   // leash: idle units that auto-engaged don't chase forever
-  if (t.leash && t.resume && Math.hypot(u.x - t.resume.x, u.y - t.resume.y) > def.sight + 4) { u.task = t.resume; u.path = null; return; }
+  if (t.leash && t.resume && Math.hypot(u.x - t.resume.x, u.y - t.resume.y) > (t.leashR || def.sight + 4)) { u.task = t.resume; u.path = null; return; }
   let inRange;
   if (target.kind === 'u') {
     const d = Math.hypot(target.x - u.x, target.y - u.y) - def.radius - UNITS[target.type].radius;
     if (d <= def.range) { inRange = true; u.path = null; }
     else {
       const r = approach(state, u, { x: Math.floor(target.x), y: Math.floor(target.y), w: 1, h: 1 }, 0, dt, true);
-      if (r === 'fail') { u.task = t.resume || null; return; }
+      if (r === 'fail') { breach(state, u, { x: Math.floor(target.x), y: Math.floor(target.y), w: 1, h: 1 }, t.resume || null); return; }
       inRange = Math.hypot(target.x - u.x, target.y - u.y) - def.radius - UNITS[target.type].radius <= def.range;
     }
   } else {
     const r = approach(state, u, rectOf(target), Math.max(def.range, INTERACT), dt);
-    if (r === 'fail') { u.task = t.resume || null; return; }
+    if (r === 'fail') { breach(state, u, rectOf(target), t.resume || null); return; }
     inRange = r === 'arrived';
   }
   if (inRange) {
@@ -879,12 +958,22 @@ function doAttack(state, u, t, dt) {
   }
 }
 
-function shoot(state, x, y, target, dmg, owner) {
+// A military unit that can't reach its target attacks the rival wall or gate in its way; afterwards it
+// carries on with `then` (its earlier order). Without a wall in the way it gives up.
+function breach(state, u, rect, then) {
+  const w = UNITS[u.type].military && breachTarget(state, u, rect);
+  if (w) { u.task = { k: 'attack', id: w.id, resume: then || (u.task && u.task.k === 'attack' ? u.task : null) }; if (u.task.resume && u.task.resume.k === 'attack' && u.task.resume.id === w.id) u.task.resume = null; }
+  else u.task = then && then !== u.task ? then : null;
+  u.path = null;
+}
+
+export function shoot(state, x, y, target, dmg, owner) {
   state.projectiles.push({ x, y, sx: x, sy: y, tid: target.id, dmg, owner, life: 3 });
 }
 
 function updateProjectiles(state, dt) {
   for (const p of state.projectiles) {
+    if (p.fire) { updateFireball(state, p, dt); continue; }
     const t = get(state, p.tid);
     p.life -= dt;
     if (!t || t.dead) { p.life = 0; continue; }
@@ -897,9 +986,18 @@ function updateProjectiles(state, dt) {
   state.projectiles = state.projectiles.filter(p => p.life > 0);
 }
 
-function damage(state, target, amount, attacker) {
+export function damage(state, target, amount, attacker) {
   if (target.dead) return;
   const def = target.kind === 'u' ? UNITS[target.type] : BUILDINGS[target.type];
+  if (target.kind === 'b' && (def.special || target.owner < 0)) return;     // special and unclaimed sites can't be destroyed
+  if (target.onWall) amount *= GATE.wallDamage;
+  if (def.gate) {
+    // the tiles of one gate share their hit points
+    const g = gateGroup(state, target), dmg = Math.max(1, amount - (def.armor || 0)) / g.length;
+    for (const t of g) { t.hp -= dmg; t.hitT = 0.15; }
+    for (const t of g) if (t.hp <= 0) kill(state, t);
+    return;
+  }
   target.hp -= Math.max(1, amount - (def.armor || 0));
   target.hitT = 0.15;
   if (target.owner === 1 && attacker.owner === 0 && atPeace(state)) { state.provoked = true; state.events.push({ type: 'provoked' }); }
@@ -909,8 +1007,9 @@ function damage(state, target, amount, attacker) {
     state.events.push({ type: 'attacked', x, y });
   }
   // retaliate
-  if (target.kind === 'u' && attacker.id && !attacker.dead && UNITS[target.type].military && (!target.task || target.task.k === 'move' && target.owner === 1)) {
-    target.task = { k: 'attack', id: attacker.id, resume: target.task || { k: 'move', x: target.x, y: target.y }, leash: 1 };
+  if (target.kind === 'u' && attacker.id && !attacker.dead && attacker.kind === 'u' && UNITS[target.type].military && (!target.task || target.task.k === 'move' && target.owner === 1 || target.task.k === 'guard')) {
+    const guard = target.task && target.task.k === 'guard';
+    target.task = { k: 'attack', id: attacker.id, resume: target.task || { k: 'move', x: target.x, y: target.y }, leash: 1, leashR: guard ? GUARD.leash : undefined };
     target.path = null;
   }
   if (target.hp <= 0) kill(state, target);
@@ -918,7 +1017,7 @@ function damage(state, target, amount, attacker) {
 
 // ---- economy behaviour ----
 
-function nearestDropoff(state, u, res) {
+export function nearestDropoff(state, u, res) {
   let best = null, bestD = Infinity;
   for (const e of state.ents) {
     if (e.kind !== 'b' || e.owner !== u.owner || !e.done || e.dead || e.demolishing) continue;
@@ -930,9 +1029,9 @@ function nearestDropoff(state, u, res) {
   return best;
 }
 
-function deposit(state, u, b) {
+export function deposit(state, u, b) {
   if (u.carry.n > 0 && u.carry.res) {
-    record(state, u.owner, 'made', u.carry.res, u.carry.n, u.task && u.task.k === 'farm' ? 'Farms' : 'Villagers');
+    if (!(u.task && u.task.k === 'loot')) record(state, u.owner, 'made', u.carry.res, u.carry.n, u.task && u.task.k === 'farm' ? 'Farms' : 'Villagers');
     if (b) receive(state, b, u.carry.res, u.carry.n);
     else state.players[u.owner].res[u.carry.res] += u.carry.n;
   }
@@ -995,11 +1094,31 @@ function doGather(state, u, t, dt) {
   if (u.carry.n >= CARRY) { t.ph = 'drop'; u.path = null; }
 }
 
+// villagers carrying goods out of a claimed castle (its stock was recorded as made when claimed)
+function doLoot(state, u, t, dt) {
+  const b = get(state, t.id);
+  if (t.ph === 'drop') {
+    const r = goDrop(state, u, t, dt);
+    if (r === 'done') { t.ph = 'go'; u.path = null; } else if (r === 'none') u.task = null;
+    return;
+  }
+  if (!b || b.dead || b.owner !== u.owner || !lootGood(b)) { if (u.carry.n) { t.ph = 'drop'; u.path = null; } else u.task = null; return; }
+  const r = approach(state, u, rectOf(b), INTERACT, dt);
+  if (r === 'fail') { u.task = null; return; }
+  if (r !== 'arrived') return;
+  const g = lootGood(b), n = Math.min(CARRY, b.stock[g]);
+  b.stock[g] -= n; u.carry = { res: g, n };
+  record(state, u.owner, 'made', g, n, 'Castle');
+  t.ph = 'drop'; t.drop = 0; u.path = null;
+}
+
 function doWork(state, u, t, dt) {
   const b = get(state, t.id);
   if (!b || b.dead || !b.done || b.demolishing) { u.task = null; return; }
   const others = activeWorkers(state, b).filter(w => w !== u);
   if (others.length >= workerSlots(b) && others.every(w => w.id < u.id)) { u.task = null; return; } // over-staffed: newest leaves
+  if (BUILDINGS[b.type].trade) return doTradeJob(state, u, t, b, dt);
+  if (BUILDINGS[b.type].mason) return doMasonJob(state, u, t, b, dt);
   if (BUILDINGS[b.type].gather) return doGatherJob(state, u, t, b, dt);
   if (BUILDINGS[b.type].fish) return doFishJob(state, u, t, b, dt);
   if (t.ph === 'go') {
@@ -1244,9 +1363,10 @@ function doFarm(state, u, t, dt) {
 
 function doBuild(state, u, t, dt) {
   const b = get(state, t.id);
+  if (t.wall && (!b || b.dead || b.done)) { const next = nextWallJob(state, u); if (next) { t.id = next.id; u.path = null; } else endJob(u); return; }
   if (!b || b.dead || b.done) { afterBuild(state, u, b); return; }
   const r = approach(state, u, rectOf(b), INTERACT, dt);
-  if (r === 'fail') { u.task = null; return; }
+  if (r === 'fail') { if (t.wall) { b.skipT = state.time; const next = nextWallJob(state, u, b.id); if (next) { t.id = next.id; u.path = null; } else endJob(u); } else u.task = null; return; }
   if (r !== 'arrived') return;
   u.working = true;
   const def = BUILDINGS[b.type];
@@ -1256,8 +1376,8 @@ function doBuild(state, u, t, dt) {
     b.progress = 1; b.done = true; state.territoryDirty = true;
     autoLink(state, b);
     recountPop(state);
-    state.events.push({ type: 'built', owner: b.owner, building: b.type });
-    afterBuild(state, u, b);
+    if (!def.wall) state.events.push({ type: 'built', owner: b.owner, building: b.type });
+    if (!t.wall) afterBuild(state, u, b);
   }
 }
 
@@ -1296,7 +1416,7 @@ function afterBuild(state, u, b) {
   if (b && !b.dead && b.done && BUILDINGS[b.type].prod) { cmdWork(state, [u.id], b.id); if (u.task) return; }
   // help with another unfinished building nearby
   for (const e of state.ents) {
-    if (e.kind === 'b' && e.owner === u.owner && !e.done && !e.dead && distToRect(u.x, u.y, rectOf(e)) < 6) { u.task = { k: 'build', id: e.id }; return; }
+    if (e.kind === 'b' && e.owner === u.owner && !e.done && !e.dead && !BUILDINGS[e.type].masonBuilt && distToRect(u.x, u.y, rectOf(e)) < 6) { u.task = { k: 'build', id: e.id }; return; }
   }
 }
 

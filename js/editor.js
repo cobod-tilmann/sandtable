@@ -1,13 +1,13 @@
 // Map builder: paint terrain and resources, set the two starts, place buildings (yours, the
 // enemy's or unclaimed), then save a map file, copy a map code, or play the map.
-import { MAP_W, MAP_H, R, TILE_RES, BUILDINGS, PLAYER_COLORS } from './config.js';
+import { MAP_W, MAP_H, R, TILE_RES, BUILDINGS, PLAYER_COLORS, SPECIAL_SITES, CASTLE } from './config.js';
 import * as MF from './mapfile.js';
 
 const N = MAP_W * MAP_H;
 const STORE = 'sandtable.editor';          // the map being edited (survives reloads)
 export const PENDING = 'sandtable.pendingMap'; // handed to the game by ▶ Play
 const $ = id => document.getElementById(id);
-const ICON = { towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', marker: '🚩', fishery: '🎣', butcher: '🔪', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
+const ICON = { tradeport: '⚓', castle: '🏚️', magicschool: '🔮', masonyard: '🏗️', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', marker: '🚩', fishery: '🎣', butcher: '🔪', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
 
 // ---------- tools ----------
 const TOOLS = [
@@ -21,13 +21,20 @@ const TOOLS = [
   { id: 'base0', icon: '🏰', label: 'Your start', key: 'Y' },
   { id: 'base1', icon: '🚩', label: 'Enemy start', key: 'E' },
   { id: 'building', icon: '🏠', label: 'Buildings', key: 'B' },
+  { id: 'special', icon: '✨', label: 'Special sites', key: 'S' },
   { id: 'pan', icon: '✋', label: 'Move view', key: 'Space' },
 ];
-const BTYPES = Object.keys(BUILDINGS).filter(t => ICON[t]);
+const BTYPES = Object.keys(BUILDINGS).filter(t => ICON[t] && !BUILDINGS[t].special);
+const SITE_INFO = {
+  tradeport: 'Trade Port – must touch water. Whoever holds it sends traders to buy goods for gold.',
+  castle: 'Abandoned Castle – a store of resources, guarded by neutral soldiers. Beat the guards, claim it, and its cart hauls the goods home.',
+  magicschool: 'School of Magic – trains Mages (heal) and Wizards (fireball), at most 3 per side.',
+};
 const OWNERS = [[-1, 'Unclaimed'], [0, 'Yours'], [1, 'Enemy']];
 
 let m = load() || MF.fromSeed((Math.random() * 1e9) | 0);
-let tool = 'tree', brush = 1, mirror = true, btype = 'storehouse', bowner = -1;
+let tool = 'tree', brush = 1, mirror = true, btype = 'storehouse', bowner = -1, stype = 'tradeport';
+const castleOpts = { guards: CASTLE.guards, stock: 'normal' };
 const undo = [], redo = [];
 
 function load() {
@@ -69,7 +76,7 @@ function placeBase(k, x, y) {
   m.bases[k] = { tx, ty }; clearUnder(tx, ty, 3);
   if (mirror) { const [mx, my] = mirrorRect(tx, ty, 3); m.bases[1 - k] = { tx: mx, ty: my }; clearUnder(mx, my, 3); }
 }
-function placeBuilding(x, y) {
+function placeBuilding(x, y, type = btype, owner = bowner, opts = null) {
   const hit = buildingAt(x, y);
   if (hit >= 0) {
     // tapping a building removes it (and its mirror image)
@@ -78,12 +85,13 @@ function placeBuilding(x, y) {
     if (mirror) { const [mx, my] = mirrorRect(b.tx, b.ty, s); const j = m.buildings.findIndex(o => o.type === b.type && o.tx === mx && o.ty === my); if (j >= 0) m.buildings.splice(j, 1); }
     return;
   }
-  const s = BUILDINGS[btype].size;
+  const s = BUILDINGS[type].size;
   const tx = Math.max(0, Math.min(MAP_W - s, x - Math.floor((s - 1) / 2))), ty = Math.max(0, Math.min(MAP_H - s, y - Math.floor((s - 1) / 2)));
-  m.buildings.push({ type: btype, owner: bowner, tx, ty }); clearUnder(tx, ty, s);
+  const add = (bx, by, o) => { const b = { type, owner: o, tx: bx, ty: by }; if (opts) b.opts = { ...opts }; m.buildings.push(b); clearUnder(bx, by, s); };
+  add(tx, ty, owner);
   if (mirror) {
     const [mx, my] = mirrorRect(tx, ty, s);
-    if (mx !== tx || my !== ty) { m.buildings.push({ type: btype, owner: bowner < 0 ? -1 : 1 - bowner, tx: mx, ty: my }); clearUnder(mx, my, s); }
+    if (mx !== tx || my !== ty) add(mx, my, owner < 0 ? -1 : 1 - owner);
   }
 }
 
@@ -145,13 +153,14 @@ function draw() {
     ctx.fillText(icon, px + s * z / 2, py + s * z / 2);
     if (label && z >= 8) { ctx.font = `600 ${Math.max(9, z * 0.7)}px -apple-system, sans-serif`; ctx.fillStyle = '#fff'; ctx.fillText(label, px + s * z / 2, py - z * 0.5); }
   };
-  for (const b of m.buildings) box(b.tx, b.ty, BUILDINGS[b.type].size, b.owner < 0 ? '#8a8270' : PLAYER_COLORS[b.owner], ICON[b.type], b.owner < 0 ? 'unclaimed' : '');
+  for (const b of m.buildings) box(b.tx, b.ty, BUILDINGS[b.type].size, BUILDINGS[b.type].special ? '#8a4fc0' : b.owner < 0 ? '#8a8270' : PLAYER_COLORS[b.owner], ICON[b.type],
+    b.type === 'castle' ? `${b.opts?.guards ?? CASTLE.guards}⚔️ ${Math.round((CASTLE.stockSizes[b.opts?.stock] ?? 1) * 100)}%` : BUILDINGS[b.type].special ? BUILDINGS[b.type].short : b.owner < 0 ? 'unclaimed' : '');
   m.bases.forEach((b, k) => box(b.tx, b.ty, 3, PLAYER_COLORS[k], '🏰', k ? 'Enemy' : 'You'));
   // hover preview
   if (hover && tool !== 'pan') {
     const [x, y] = hover;
     ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5;
-    if (tool === 'building') { const s = BUILDINGS[btype].size; const tx = x - Math.floor((s - 1) / 2), ty = y - Math.floor((s - 1) / 2); ctx.strokeRect(view.x + tx * z, view.y + ty * z, s * z, s * z); }
+    if (tool === 'building' || tool === 'special') { const s = BUILDINGS[tool === 'special' ? stype : btype].size; const tx = x - Math.floor((s - 1) / 2), ty = y - Math.floor((s - 1) / 2); ctx.strokeRect(view.x + tx * z, view.y + ty * z, s * z, s * z); }
     else if (tool === 'base0' || tool === 'base1') ctx.strokeRect(view.x + (x - 1) * z, view.y + (y - 1) * z, 3 * z, 3 * z);
     else { const r = (brush - 1) / 2; ctx.beginPath(); ctx.arc(view.x + (x + 0.5) * z, view.y + (y + 0.5) * z, (r + 0.5) * z, 0, Math.PI * 2); ctx.stroke(); }
   }
@@ -174,6 +183,7 @@ cv.addEventListener('pointerdown', e => {
   if (!inMap(x, y)) return;
   checkpoint();
   if (tool === 'building') { placeBuilding(x, y); changed(); return; }
+  if (tool === 'special') { placeBuilding(x, y, stype, -1, stype === 'castle' ? castleOpts : null); changed(); return; }
   if (tool === 'base0' || tool === 'base1') { placeBase(tool === 'base0' ? 0 : 1, x, y); changed(); return; }
   stroke = { last: [x, y] }; paint(x, y); changed();
 });
@@ -224,7 +234,7 @@ function tools() {
   for (const s of [1, 3, 5, 9]) { const b = document.createElement('button'); b.textContent = s === 1 ? '1 tile' : '⌀' + s; b.className = brush === s ? 'on' : ''; b.onclick = () => setBrush(s); sizes.append(b); }
   el.append(sizes);
   h('Place');
-  for (const t of TOOLS.slice(7, 10)) btn(`<span>${t.icon}</span>${t.label}<span class="k">${t.key}</span>`, tool === t.id, () => { tool = t.id; tools(); }, 'tool');
+  for (const t of TOOLS.slice(7, 11)) btn(`<span>${t.icon}</span>${t.label}<span class="k">${t.key}</span>`, tool === t.id, () => { tool = t.id; tools(); }, 'tool');
   if (tool === 'building') {
     const sel = document.createElement('select');
     for (const t of BTYPES) { const o = document.createElement('option'); o.value = t; o.textContent = `${ICON[t]} ${BUILDINGS[t].name}`; o.selected = t === btype; sel.append(o); }
@@ -234,6 +244,22 @@ function tools() {
     el.append(own);
     const hint = document.createElement('div'); hint.className = 'hint';
     hint.textContent = 'Tap the map to place, tap a building to remove it. Unclaimed buildings belong to whoever keeps a unit next to them for 5 s with no rival unit close by.';
+    el.append(hint);
+  }
+  if (tool === 'special') {
+    for (const t of SPECIAL_SITES) btn(`<span>${ICON[t]}</span>${BUILDINGS[t].name}`, stype === t, () => { stype = t; tools(); dirty = true; }, 'tool sub');
+    if (stype === 'castle') {
+      const g = document.createElement('div'); g.className = 'row';
+      const gl = document.createElement('span'); gl.className = 'lbl'; gl.textContent = 'Guards'; g.append(gl);
+      for (const n of [0, 2, 4, 6]) { const b = document.createElement('button'); b.textContent = n; b.className = castleOpts.guards === n ? 'on' : ''; b.onclick = () => { castleOpts.guards = n; tools(); }; g.append(b); }
+      el.append(g);
+      const st = document.createElement('div'); st.className = 'row';
+      const sl = document.createElement('span'); sl.className = 'lbl'; sl.textContent = 'Stock'; st.append(sl);
+      for (const k of Object.keys(CASTLE.stockSizes)) { const b = document.createElement('button'); b.textContent = Math.round(CASTLE.stockSizes[k] * 100) + '%'; b.title = k; b.className = castleOpts.stock === k ? 'on' : ''; b.onclick = () => { castleOpts.stock = k; tools(); }; st.append(b); }
+      el.append(st);
+    }
+    const hint = document.createElement('div'); hint.className = 'hint';
+    hint.textContent = SITE_INFO[stype] + ' Special sites belong to nobody at the start; they can only be claimed (and taken back), never built, damaged or demolished. Tap one to remove it.';
     el.append(hint);
   }
   h('View');
@@ -280,9 +306,11 @@ const actions = {
   },
   undo: doUndo, redo: doRedo,
   save() {
-    const blob = new Blob([JSON.stringify(MF.toFile(m))], { type: 'application/json' });
+    const json = JSON.stringify(MF.toFile(m));
+    const blob = new Blob([json], { type: 'application/json' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
-    a.download = (m.name || 'map').replace(/[^\p{L}\p{N} _-]+/gu, '').trim().replace(/\s+/g, '-') + '.sandtable-map.json';
+    // name + fingerprint of the contents: every changed map gets its own file name (no "(1)", "(2)" copies)
+    a.download = MF.fileName(m.name, json);
     a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   },
   async code() {
