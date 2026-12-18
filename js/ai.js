@@ -5,6 +5,7 @@ import { aiPave } from './roads.js';
 import { cmdDemolish, activeWorkers, workerSlots, cmdWork, cmdSetCrop, atPeace, cmdRepair, cmdTrain, cmdPlaceBuilding, cmdGather, cmdFarm, cmdMove, canPlace, canAfford, centerOf, distToRect, rectOf, fantasyCount } from './sim.js';
 import { guardsOf, cmdTradeOrder } from './sites.js';
 import { planWall, buildWall, wallProblem, cmdMakeGate, cmdPost, gateGroup, postedTo, cmdUpgradeWall, isGate } from './walls.js';
+import { hyp, rand } from './det.js';
 
 const SHARE = { food: 0.5, wood: 0.32, gold: 0.18 };
 // difficulty settings of this game (army and villager caps, attack timing, ...)
@@ -37,7 +38,7 @@ export function armyCap(state, p) {
 function castleGuardsNear(state, p) {
   const tc = state.ents.find(e => e.type === 'towncenter' && e.owner === p && !e.dead);
   if (!tc) return 0;
-  return state.ents.filter(e => e.type === 'castle' && !e.dead && e.owner < 0 && Math.hypot(centerOf(e)[0] - centerOf(tc)[0], centerOf(e)[1] - centerOf(tc)[1]) < CLAIM.aiSpecial)
+  return state.ents.filter(e => e.type === 'castle' && !e.dead && e.owner < 0 && hyp(centerOf(e)[0] - centerOf(tc)[0], centerOf(e)[1] - centerOf(tc)[1]) < CLAIM.aiSpecial)
     .reduce((n, c) => n + guardsOf(state, c).length, 0);
 }
 
@@ -72,13 +73,13 @@ function think(state, p, ai) {
     const range = e => BUILDINGS[e.type].special ? CLAIM.aiSpecial : CLAIM.aiRange;
     const danger = unsafe(state);   // not into the reach of castle guards
     const target = state.ents.filter(e => e.kind === 'b' && !e.dead && (e.owner < 0 || (BUILDINGS[e.type].special && e.owner !== p && !atPeace(state)))
-        && !(e.type === 'castle' && guardsOf(state, e).length) && !(danger && danger(...centerOf(e).map(Math.floor))) && Math.hypot(centerOf(e)[0] - base[0], centerOf(e)[1] - base[1]) < range(e))
-      .sort((a, b) => Math.hypot(centerOf(a)[0] - base[0], centerOf(a)[1] - base[1]) - Math.hypot(centerOf(b)[0] - base[0], centerOf(b)[1] - base[1]))[0];
-    const going = target && mine.some(u => u.kind === 'u' && u.task && u.task.k === 'move' && Math.hypot(u.task.x - centerOf(target)[0], u.task.y - centerOf(target)[1]) < 3);
+        && !(e.type === 'castle' && guardsOf(state, e).length) && !(danger && danger(...centerOf(e).map(Math.floor))) && hyp(centerOf(e)[0] - base[0], centerOf(e)[1] - base[1]) < range(e))
+      .sort((a, b) => hyp(centerOf(a)[0] - base[0], centerOf(a)[1] - base[1]) - hyp(centerOf(b)[0] - base[0], centerOf(b)[1] - base[1]))[0];
+    const going = target && mine.some(u => u.kind === 'u' && u.task && u.task.k === 'move' && hyp(u.task.x - centerOf(target)[0], u.task.y - centerOf(target)[1]) < 3);
     if (target && !going) {
       const pool = [...army.filter(u => !u.task), ...vills.filter(u => !u.task || u.task.k === 'gather')];
       const [cx, cy] = centerOf(target);
-      const u = pool.sort((a, b) => Math.hypot(a.x - cx, a.y - cy) - Math.hypot(b.x - cx, b.y - cy))[0];
+      const u = pool.sort((a, b) => hyp(a.x - cx, a.y - cy) - hyp(b.x - cx, b.y - cy))[0];
       if (u) cmdMove(state, [u.id], cx, cy);
     }
   }
@@ -87,7 +88,7 @@ function think(state, p, ai) {
   ai.castleT = (ai.castleT || 0) - 1;
   if (ai.castleT <= 0) {
     ai.castleT = 10;
-    const c = state.ents.find(e => e.type === 'castle' && !e.dead && e.owner < 0 && guardsOf(state, e).length && Math.hypot(centerOf(e)[0] - base[0], centerOf(e)[1] - base[1]) < CLAIM.aiSpecial);
+    const c = state.ents.find(e => e.type === 'castle' && !e.dead && e.owner < 0 && guardsOf(state, e).length && hyp(centerOf(e)[0] - base[0], centerOf(e)[1] - base[1]) < CLAIM.aiSpecial);
     const home = army.filter(a => !a.task || a.task.k === 'move');
     if (c && home.length >= Math.max(4, guardsOf(state, c).length * 2)) cmdMove(state, home.map(a => a.id), ...centerOf(c), true);
   }
@@ -149,7 +150,7 @@ function think(state, p, ai) {
     const cand = vills.filter(v => !v.task || v.task.k === 'gather' && v.task.res === 'wood');
     if (!cand.length) break;
     const [cx, cy] = centerOf(b);
-    cand.sort((a, c) => Math.hypot(a.x - cx, a.y - cy) - Math.hypot(c.x - cx, c.y - cy));
+    cand.sort((a, c) => hyp(a.x - cx, a.y - cy) - hyp(c.x - cx, c.y - cy));
     cmdWork(state, [cand[0].id], b.id);
   }
   // more fields when food runs low and wood piles up: a wood gatherer builds it and becomes its farmer
@@ -209,7 +210,7 @@ function think(state, p, ai) {
   }
 
   // --- defence: enemies near base ---
-  const threat = !atPeace(state) && state.ents.find(e => e.owner !== p && !e.dead && e.kind === 'u' && Math.hypot(e.x - base[0], e.y - base[1]) < 14);
+  const threat = !atPeace(state) && state.ents.find(e => e.owner !== p && !e.dead && e.kind === 'u' && hyp(e.x - base[0], e.y - base[1]) < 14);
   if (threat) {
     const idle = army.filter(a => !a.task || a.task.k === 'move');
     if (idle.length) cmdMove(state, idle.map(a => a.id), threat.x, threat.y, true);
@@ -242,7 +243,7 @@ function unsafe(state) {
   const posts = state.ents.filter(u => u.kind === 'u' && !u.dead && u.guardOf && u.task).map(u => u.task.k === 'guard' ? [u.task.x, u.task.y] : u.task.resume ? [u.task.resume.x, u.task.resume.y] : [u.x, u.y]);
   if (!posts.length) return undefined;
   const r = GUARD.aggro + 2;
-  return (x, y) => posts.some(([px, py]) => Math.hypot(x + 0.5 - px, y + 0.5 - py) < r);
+  return (x, y) => posts.some(([px, py]) => hyp(x + 0.5 - px, y + 0.5 - py) < r);
 }
 
 function walls(state, p, ai, base, bs, army, vills, res) {
@@ -264,7 +265,7 @@ function walls(state, p, ai, base, bs, army, vills, res) {
       const sgn = s * Math.sign(horiz ? toMid[1] : toMid[0]) || s;
       const [gx, gy] = horiz ? [cx, cy + sgn * R] : [cx + sgn * R, cy];
       // the wall tile nearest that spot, and its neighbour along the wall
-      const w = state.ents.filter(e => e.kind === 'b' && e.owner === p && !e.dead && BUILDINGS[e.type].wall).sort((a, c) => Math.hypot(a.tx - gx, a.ty - gy) - Math.hypot(c.tx - gx, c.ty - gy))[0];
+      const w = state.ents.filter(e => e.kind === 'b' && e.owner === p && !e.dead && BUILDINGS[e.type].wall).sort((a, c) => hyp(a.tx - gx, a.ty - gy) - hyp(c.tx - gx, c.ty - gy))[0];
       if (!w) continue;
       if (!isGate(w)) cmdMakeGate(state, p, w.id);
       const g = state.byId.get(state.map.occ[w.ty * MAP_W + w.tx]);
@@ -306,8 +307,8 @@ function repairs(state, p, bs, vills) {
   let active = damaged.filter(b => repairers(b.id).length).length;
   for (const b of damaged) {
     const [cx, cy] = centerOf(b);
-    const threat = state.ents.some(e => e.owner !== p && !e.dead && e.kind === 'u' && Math.hypot(e.x - cx, e.y - cy) < THREAT_RADIUS);
-    if (b.repairRoll == null) { b.repairRoll = Math.random() < REPAIR_CHANCE; b.lastThreat = state.time; }
+    const threat = state.ents.some(e => e.owner !== p && !e.dead && e.kind === 'u' && hyp(e.x - cx, e.y - cy) < THREAT_RADIUS);
+    if (b.repairRoll == null) { b.repairRoll = rand(state) < REPAIR_CHANCE; b.lastThreat = state.time; }
     if (threat) b.lastThreat = state.time;
     const calm = state.time - (b.lastThreat ?? -Infinity) >= REPAIR_CALM_TIME;
     const allowed = calm || (threat && b.repairRoll);
@@ -325,7 +326,7 @@ function repairs(state, p, bs, vills) {
     if (!canAfford(state, p, need)) continue;
     const cand = vills.filter(v => !v.task || v.task.k === 'gather');
     if (!cand.length) break;
-    cand.sort((a, c) => Math.hypot(a.x - cx, a.y - cy) - Math.hypot(c.x - cx, c.y - cy));
+    cand.sort((a, c) => hyp(a.x - cx, a.y - cy) - hyp(c.x - cx, c.y - cy));
     cmdRepair(state, [cand[0].id], b.id);
     active++;
   }
@@ -373,8 +374,14 @@ function build(state, p, type, near, vills, minR, gap = 1) {
   // nearest villager that is not already building
   const cand = vills.filter(v => !v.task || v.task.k === 'gather');
   if (!cand.length) return;
-  cand.sort((a, b) => Math.hypot(a.x - spot[0], a.y - spot[1]) - Math.hypot(b.x - spot[0], b.y - spot[1]));
+  cand.sort((a, b) => hyp(a.x - spot[0], a.y - spot[1]) - hyp(b.x - spot[0], b.y - spot[1]));
   cmdPlaceBuilding(state, p, type, spot[0], spot[1], [cand[0].id]);
+}
+
+// Fisher–Yates with the game's seeded generator (a random sort comparator depends on the engine's sort)
+function shuffle(state, a) {
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rand(state) * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
 }
 
 function findSpot(state, p, type, near, gap, minR = 0) {
@@ -383,7 +390,7 @@ function findSpot(state, p, type, near, gap, minR = 0) {
   for (let r = minR; r < 18; r++) {
     const ring = [];
     for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) if (Math.max(Math.abs(dx), Math.abs(dy)) === r) ring.push([cx + dx, cy + dy]);
-    ring.sort(() => Math.random() - 0.5);
+    shuffle(state, ring);
     for (const [x, y] of ring) if (canPlace(state, type, x, y, p, { gap })) return [x, y];
   }
   return null;

@@ -9,6 +9,7 @@ import { toGameMap } from './mapfile.js';
 import { record } from './stats.js';
 import { speedAt, tread, updateWear, clearRoadUnder, ensureRoadLayers, layRoad, cancelRoadJob } from './roads.js';
 import { updateEconomy, updateProduction, computeTerritory, inTerritory, initHouse, autoLink, deliveryTarget, receive, resourceInRadius, digCode, DIG_GOOD, outputOf, CORNER } from './economy.js';
+import { hyp, rand, rngSeed, DIRS16 } from './det.js';
 
 const SAVE_VERSION = 2;
 
@@ -31,6 +32,7 @@ export function newGame(seed = (Math.random() * 1e9) | 0, { aiMode = 'aggressive
     fogT: 0, checkT: 0,
     winner: -1,
     aiMode, provoked: false, goal, difficulty,
+    rng: rngSeed(seed),                // seeded random numbers for the simulation (det.js rand)
     territoryDirty: true, carts: [], corridors: {}, fx: [],
     events: [], dirtyTiles: [],
     ai: null,
@@ -57,7 +59,7 @@ let state0 = null;
 export function serialize(state) {
   const m = state.map;
   return JSON.stringify({
-    ...state, byId: undefined, events: [], dirtyTiles: [], visible: undefined, territory: undefined, territoryDirty: true,
+    ...state, byId: undefined, events: [], dirtyTiles: [], visible: undefined, territory: undefined, territoryVersion: undefined, territoryDirty: true,
     map: { terrain: Array.from(m.terrain), res: Array.from(m.res), amt: Array.from(m.amt), fish: Array.from(m.fish || []), road: Array.from(m.road), wear: Array.from(m.wear), tcPos: m.tcPos },
     explored: Array.from(state.explored),
   });
@@ -81,13 +83,16 @@ export function deserialize(json) {
   d.explored = Uint8Array.from(d.explored);
   d.visible = new Uint8Array(n);
   d.byId = new Map();
-  if (!DIFFICULTY[d.difficulty]) d.difficulty = 'normal';   // saves from before v0.5.3
+  if (!DIFFICULTY[d.difficulty]) d.difficulty = 'normal';
+  if (!d.rng) d.rng = rngSeed((d.seed ?? 0) + Math.floor(d.time));   // saves from before the seeded generator   // saves from before v0.5.3
   d.events = []; d.dirtyTiles = []; d.projectiles = d.projectiles || []; d.carts = d.carts || []; d.fx = d.fx || [];
   for (const p of d.players) for (const g of ['wheat', 'flour', 'bread', 'iron', 'tools', 'wool', 'cloth', 'sheep', 'meat', 'fish']) p.res[g] = p.res[g] || 0;
+  const wallsVersion = d.wallsVersion;   // re-marking footprints bumps it; gate guards compare it with their saved signature
   for (const e of d.ents) {
     d.byId.set(e.id, e);
     if (e.kind === 'b') markFootprint(d, e, true);
   }
+  d.wallsVersion = wallsVersion;
   for (const e of d.ents) if (BUILDINGS[e.type] && BUILDINGS[e.type].gate) refreshGate(d, e);
   // v0.2.24: sheep farms no longer switch between wool and sheep – relink old 'butcher' farms to a weaver too
   for (const e of d.ents) if (e.type === 'sheepfarm' && e.raise !== undefined) { delete e.raise; autoLink(d, e); }
@@ -123,7 +128,7 @@ export function setAiMode(state, mode) {
 
 export function spawnUnit(state, type, owner, x, y) {
   const def = UNITS[type];
-  const u = { id: state.nextId++, kind: 'u', type, owner, x, y, hp: def.hp, task: null, path: null, pathKey: '', repath: 0, cd: 0, carry: { res: null, n: 0 }, acc: 0, scan: Math.random() * 0.5, face: 1 };
+  const u = { id: state.nextId++, kind: 'u', type, owner, x, y, hp: def.hp, task: null, path: null, pathKey: '', repath: 0, cd: 0, carry: { res: null, n: 0 }, acc: 0, scan: rand(state) * 0.5, face: 1 };
   state.ents.push(u); state.byId.set(u.id, u);
   return u;
 }
@@ -168,7 +173,7 @@ const inRect = (x, y, r) => x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r
 export function distToRect(x, y, r) {
   const dx = Math.max(r.x - x, 0, x - (r.x + r.w));
   const dy = Math.max(r.y - y, 0, y - (r.y + r.h));
-  return Math.hypot(dx, dy);
+  return hyp(dx, dy);
 }
 export const isSpecial = b => !!(b && b.kind === 'b' && BUILDINGS[b.type].special);
 export const isWallPart = b => !!(b && b.kind === 'b' && BUILDINGS[b.type].wall);
@@ -265,7 +270,7 @@ export function cmdPlaceBuilding(state, owner, type, tx, ty, builderIds, { queue
   if (queue) cmdQueueBuild(state, builderIds, b.id); else cmdBuild(state, builderIds, b.id);
   // idle villagers nearby come and help
   const [cx, cy] = centerOf(b);
-  const helpers = state.ents.filter(e => e.type === 'villager' && e.owner === owner && !e.dead && !e.task && !builderIds.includes(e.id) && Math.hypot(e.x - cx, e.y - cy) <= HELP_RADIUS);
+  const helpers = state.ents.filter(e => e.type === 'villager' && e.owner === owner && !e.dead && !e.task && !builderIds.includes(e.id) && hyp(e.x - cx, e.y - cy) <= HELP_RADIUS);
   if (helpers.length) cmdBuild(state, helpers.map(h => h.id), b.id);
   return { ok: true, building: b, helpers: helpers.length };
 }
@@ -366,7 +371,7 @@ function recruit(state, owner, x, y) {
     if (u.kind !== 'u' || u.dead || u.owner !== owner || u.type !== 'villager' || jobOf(state, u)) continue;
     if (u.task && BUSY.has(u.task.k)) continue;
     if (u.buildQueue && u.buildQueue.length) continue;
-    const d = Math.hypot(u.x - x, u.y - y) + (u.task ? 40 : 0); // idle villagers first
+    const d = hyp(u.x - x, u.y - y) + (u.task ? 40 : 0); // idle villagers first
     if (d < bd) { bd = d; best = u; }
   }
   return best;
@@ -417,7 +422,7 @@ function doRoad(state, u, t, dt) {
     // next tile: nearest one nobody else is paving
     const taken = new Set(state.ents.filter(o => o !== u && o.kind === 'u' && o.task && o.task.k === 'road' && o.task.job).map(o => o.task.job.i));
     let bd = Infinity;
-    for (const x of jobs) { if (taken.has(x.i)) continue; const d = Math.hypot(x.i % MAP_W + 0.5 - u.x, ((x.i / MAP_W) | 0) + 0.5 - u.y); if (d < bd) { bd = d; j = x; } }
+    for (const x of jobs) { if (taken.has(x.i)) continue; const d = hyp(x.i % MAP_W + 0.5 - u.x, ((x.i / MAP_W) | 0) + 0.5 - u.y); if (d < bd) { bd = d; j = x; } }
     if (!j) { endJob(u); return; }
     t.job = j; u.path = null;
   }
@@ -445,7 +450,7 @@ export function cmdStop(state, ids) { for (const u of clearQueues(units(state, i
 export function cmdMove(state, ids, x, y, attackMove = false) {
   const us = clearQueues(units(state, ids));
   const slots = formationSlots(state.map, x, y, us.length);
-  us.sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y));
+  us.sort((a, b) => hyp(a.x - x, a.y - y) - hyp(b.x - x, b.y - y));
   us.forEach((u, i) => {
     const [sx, sy] = slots[i] || [x, y];
     u.task = attackMove && UNITS[u.type].military ? { k: 'amove', x: sx, y: sy } : { k: 'move', x: sx, y: sy };
@@ -559,8 +564,8 @@ export function cmdWork(state, ids, bid) {
   if (!b || !(BUILDINGS[b.type].prod || BUILDINGS[b.type].trade || BUILDINGS[b.type].mason) || !vs.length) return 0;
   if (b.owner !== vs[0].owner) return vs.length;
   const [cx, cy] = centerOf(b);
-  const sites = state.ents.filter(e => e.type === b.type && e.owner === b.owner && e.done && !e.dead && !e.demolishing && (e === b || Math.hypot(centerOf(e)[0] - cx, centerOf(e)[1] - cy) < 12))
-    .sort((a, c) => (a === b ? -1 : c === b ? 1 : Math.hypot(centerOf(a)[0] - cx, centerOf(a)[1] - cy) - Math.hypot(centerOf(c)[0] - cx, centerOf(c)[1] - cy)));
+  const sites = state.ents.filter(e => e.type === b.type && e.owner === b.owner && e.done && !e.dead && !e.demolishing && (e === b || hyp(centerOf(e)[0] - cx, centerOf(e)[1] - cy) < 12))
+    .sort((a, c) => (a === b ? -1 : c === b ? 1 : hyp(centerOf(a)[0] - cx, centerOf(a)[1] - cy) - hyp(centerOf(c)[0] - cx, centerOf(c)[1] - cy)));
   // villagers already working at a site keep their place
   const used = new Map(sites.map(x => [x.id, activeWorkers(state, x).filter(w => !vs.includes(w)).length]));
   const waiting = [];
@@ -581,7 +586,7 @@ export function cmdWork(state, ids, bid) {
 export function cmdPatrol(state, ids, aId, bId) {
   const a = get(state, aId), b = get(state, bId);
   if (!a || !b || a === b || a.type !== 'tower' || b.type !== 'tower' || !a.done || !b.done) return 'Pick two finished Watch Towers';
-  const d = Math.hypot(a.tx - b.tx, a.ty - b.ty);
+  const d = hyp(a.tx - b.tx, a.ty - b.ty);
   if (d > PATROL.maxDist) return `Those towers are ${Math.round(d)} tiles apart – at most ${PATROL.maxDist}`;
   const ws = clearQueues(units(state, ids)).filter(u => u.type === 'watchman' && u.owner === a.owner);
   if (!ws.length) return 'Only Watchmen can patrol';
@@ -606,8 +611,8 @@ export function cmdFarm(state, ids, fid) {
   if (f.demolishing) return vs.length;
   // (no clearQueues here: afterBuild calls this once the queue is empty anyway)
   const [cx, cy] = centerOf(f);
-  const fields = state.ents.filter(e => e.type === 'farm' && e.owner === f.owner && e.done && !e.dead && (e === f || Math.hypot(centerOf(e)[0] - cx, centerOf(e)[1] - cy) < 12))
-    .sort((a, b) => (a === f ? -1 : b === f ? 1 : Math.hypot(centerOf(a)[0] - cx, centerOf(a)[1] - cy) - Math.hypot(centerOf(b)[0] - cx, centerOf(b)[1] - cy)));
+  const fields = state.ents.filter(e => e.type === 'farm' && e.owner === f.owner && e.done && !e.dead && (e === f || hyp(centerOf(e)[0] - cx, centerOf(e)[1] - cy) < 12))
+    .sort((a, b) => (a === f ? -1 : b === f ? 1 : hyp(centerOf(a)[0] - cx, centerOf(a)[1] - cy) - hyp(centerOf(b)[0] - cx, centerOf(b)[1] - cy)));
   // the current farmer of the tapped field keeps it
   vs.sort((a, b) => (activeFarmer(state, f) === b) - (activeFarmer(state, f) === a));
   const taken = new Set();
@@ -771,7 +776,7 @@ export function approach(state, u, rect, range, dt, moving = false) {
 
 export function stepTowards(u, x, y, dt) {
   u.moving = true;
-  const dx = x - u.x, dy = y - u.y, d = Math.hypot(dx, dy);
+  const dx = x - u.x, dy = y - u.y, d = hyp(dx, dy);
   const s = UNITS[u.type].speed * speedAt(state0.map, u.x, u.y) * dt;
   if (d <= s) { u.x = x; u.y = y; tread(state0, u); return true; }
   u.x += dx / d * s; u.y += dy / d * s; tread(state0, u);
@@ -792,7 +797,7 @@ function followPath(u, dt) {
       // own gate shut (enemies near): wait at it, unless posted to this gate
       if (map.gate[i] & GATE_SHUT && !isPostedAt(u, map.occ[i])) { u.waitGate = true; return; }
     }
-    const d = Math.hypot(px - u.x, py - u.y);
+    const d = hyp(px - u.x, py - u.y);
     if (d < CORNER && u.path.length > 1) { u.path.shift(); continue; } // start the turn a bit early: rounded bends
     const v = UNITS[u.type].speed * speedAt(state0.map, u.x, u.y), s = v * budget;
     if (d <= s) { u.x = px; u.y = py; u.path.shift(); budget -= d / v; tread(state0, u); }
@@ -813,13 +818,13 @@ function separate(state, dt) {
       const dx = b.x - a.x, dy = b.y - a.y;
       const min = UNITS[a.type].radius + UNITS[b.type].radius;
       if (Math.abs(dx) > min || Math.abs(dy) > min) continue;
-      const d = Math.hypot(dx, dy);
+      const d = hyp(dx, dy);
       if (d >= min) continue;
       const wa = a.moving || a.working ? 0 : 1, wb = b.moving || b.working ? 0 : 1;
       if (!wa && !wb) continue;
       const push = Math.min(min - d, 2.5 * dt) / (wa + wb);
       let nx = dx / d, ny = dy / d;
-      if (!(d > 0.001)) { const ang = (a.id * 2.399) % (Math.PI * 2); nx = Math.cos(ang); ny = Math.sin(ang); }
+      if (!(d > 0.001)) [nx, ny] = DIRS16[(a.id * 7) % 16];   // on top of each other: a fixed direction per unit (no trig)
       if (wa) nudge(state, a, -nx * push, -ny * push);
       if (wb) nudge(state, b, nx * push, ny * push);
     }
@@ -919,7 +924,7 @@ export function findEnemy(state, u, range, includeBuildings, neutralOnly = false
     if (e.dead || e.owner === u.owner || e.owner === -1) continue;   // unclaimed buildings are nobody's enemy
     if (neutralOnly && e.owner !== NEUTRAL) continue;
     if (e.kind === 'b' && (!includeBuildings || e.type === 'farm' || e.owner < 0 || BUILDINGS[e.type].special || BUILDINGS[e.type].wall)) continue; // walls only when in the way
-    const d = e.kind === 'u' ? Math.hypot(e.x - u.x, e.y - u.y) : distToRect(u.x, u.y, rectOf(e)) + 3; // prefer units
+    const d = e.kind === 'u' ? hyp(e.x - u.x, e.y - u.y) : distToRect(u.x, u.y, rectOf(e)) + 3; // prefer units
     if (d < bestD && d <= range + (e.kind === 'b' ? 3 : 0)) { best = e; bestD = d; }
   }
   return best;
@@ -934,15 +939,15 @@ function doAttack(state, u, t, dt) {
     return;
   }
   // leash: idle units that auto-engaged don't chase forever
-  if (t.leash && t.resume && Math.hypot(u.x - t.resume.x, u.y - t.resume.y) > (t.leashR || def.sight + 4)) { u.task = t.resume; u.path = null; return; }
+  if (t.leash && t.resume && hyp(u.x - t.resume.x, u.y - t.resume.y) > (t.leashR || def.sight + 4)) { u.task = t.resume; u.path = null; return; }
   let inRange;
   if (target.kind === 'u') {
-    const d = Math.hypot(target.x - u.x, target.y - u.y) - def.radius - UNITS[target.type].radius;
+    const d = hyp(target.x - u.x, target.y - u.y) - def.radius - UNITS[target.type].radius;
     if (d <= def.range) { inRange = true; u.path = null; }
     else {
       const r = approach(state, u, { x: Math.floor(target.x), y: Math.floor(target.y), w: 1, h: 1 }, 0, dt, true);
       if (r === 'fail') { breach(state, u, { x: Math.floor(target.x), y: Math.floor(target.y), w: 1, h: 1 }, t.resume || null); return; }
-      inRange = Math.hypot(target.x - u.x, target.y - u.y) - def.radius - UNITS[target.type].radius <= def.range;
+      inRange = hyp(target.x - u.x, target.y - u.y) - def.radius - UNITS[target.type].radius <= def.range;
     }
   } else {
     const r = approach(state, u, rectOf(target), Math.max(def.range, INTERACT), dt);
@@ -982,7 +987,7 @@ function updateProjectiles(state, dt) {
     p.life -= dt;
     if (!t || t.dead) { p.life = 0; continue; }
     const [tx, ty] = centerOf(t);
-    const dx = tx - p.x, dy = ty - p.y, d = Math.hypot(dx, dy);
+    const dx = tx - p.x, dy = ty - p.y, d = hyp(dx, dy);
     const s = 9 * dt;
     if (d <= s + (t.kind === 'b' ? t.size / 2 : 0.1)) { damage(state, t, p.dmg, { owner: p.owner }); p.life = 0; }
     else { p.x += dx / d * s; p.y += dy / d * s; }
@@ -1152,7 +1157,7 @@ function landing(state, b) {
     if (!isWater(map, x, y)) continue;
     for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
       if (!passable(map, x + dx, y + dy)) continue;
-      const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+      const d = hyp(x + 0.5 - cx, y + 0.5 - cy);
       if (d < bd) { bd = d; best = { wx: x, wy: y, lx: x + dx, ly: y + dy }; }
     }
   }
@@ -1182,7 +1187,7 @@ function fishingSpot(state, b, land) {
   const map = state.map, [cx, cy] = centerOf(b), R = BUILDINGS[b.type].fish.radius;
   let best = null, bv = 4;
   for (let y = Math.floor(cy - R); y <= cy + R; y++) for (let x = Math.floor(cx - R); x <= cx + R; x++) {
-    if (!isWater(map, x, y) || Math.hypot(x + 0.5 - cx, y + 0.5 - cy) > R) continue;
+    if (!isWater(map, x, y) || hyp(x + 0.5 - cx, y + 0.5 - cy) > R) continue;
     let v = 0;
     for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (isWater(map, x + dx, y + dy)) v += map.fish[idx(x + dx, y + dy)];
     if (v > bv && waterPath(map, land.wx, land.wy, x, y)) { bv = v; best = { x, y }; }
@@ -1192,7 +1197,7 @@ function fishingSpot(state, b, land) {
 function rowAlong(u, dt) {
   let budget = 1.4 * dt;
   while (u.path && u.path.length && budget > 0) {
-    const [px, py] = u.path[0], d = Math.hypot(px - u.x, py - u.y);
+    const [px, py] = u.path[0], d = hyp(px - u.x, py - u.y);
     if (d <= budget) { u.x = px; u.y = py; u.path.shift(); budget -= d; }
     else { if (Math.abs(px - u.x) > 0.01) u.face = px > u.x ? 1 : -1; u.x += (px - u.x) / d * budget; u.y += (py - u.y) / d * budget; budget = 0; }
   }
@@ -1276,7 +1281,7 @@ function doGatherJob(state, u, t, b, dt) {
   if (t.ph === 'go' || t.ph === 'work') t.ph = 'seek';
   if (t.ph === 'seek') {
     if (u.carry.n >= g.carry) { t.ph = 'return'; return; }
-    const tree = findNearestResource(map, u.x, u.y, res, g.radius * 2, (x, y) => Math.hypot(x + 0.5 - hx, y + 0.5 - hy) > g.radius);
+    const tree = findNearestResource(map, u.x, u.y, res, g.radius * 2, (x, y) => hyp(x + 0.5 - hx, y + 0.5 - hy) > g.radius);
     if (!tree) { t.ph = u.carry.n ? 'return' : 'wait'; return; }
     t.tx = tree.tx; t.ty = tree.ty; t.ph = 'walk'; u.path = null;
     return;
@@ -1443,7 +1448,7 @@ function updateBuilding(state, b, dt) {
       let best = null, bestD = Infinity;
       for (const e of state.ents) {
         if (e.kind !== 'u' || e.owner === b.owner || e.dead) continue;
-        const d = Math.hypot(e.x - cx, e.y - cy) - b.size / 2;
+        const d = hyp(e.x - cx, e.y - cy) - b.size / 2;
         if (d <= def.range && d < bestD) { best = e; bestD = d; }
       }
       if (best) { b.cd = def.cooldown; shoot(state, cx, cy - 0.4, best, def.attack, b.owner); }
@@ -1473,7 +1478,7 @@ function spawnSpot(state, b) {
   let best = null, bestD = Infinity;
   for (let y = b.ty - 1; y <= b.ty + b.size; y++) for (let x = b.tx - 1; x <= b.tx + b.size; x++) {
     if (inRect(x + 0.5, y + 0.5, rectOf(b)) || !passable(state.map, x, y)) continue;
-    const d = Math.hypot(x + 0.5 - target[0], y + 0.5 - target[1]);
+    const d = hyp(x + 0.5 - target[0], y + 0.5 - target[1]);
     if (d < bestD) { best = [x + 0.5, y + 0.5]; bestD = d; }
   }
   if (best) return best;

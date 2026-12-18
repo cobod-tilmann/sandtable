@@ -3,6 +3,7 @@ import { MAP_W, MAP_H, ROAD } from './config.js';
 // route choice, not walking speed: a road is taken unless the detour is over ~ROAD.prefer × the direct way
 const OFFROAD_COST = ROAD.prefer || 1 / ROAD.offroad;
 import { passable, inBounds, passFor, GATE_SHUT } from './map.js';
+import { hyp } from './det.js';
 
 const N = MAP_W * MAP_H;
 const g = new Float32Array(N);
@@ -62,7 +63,7 @@ export function findPath(map, sx, sy, goal) {
     let best = null, bd = Infinity;
     for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
       if (!passable(map, stx + dx, sty + dy)) continue;
-      const d = Math.hypot(stx + dx + 0.5 - sx, sty + dy + 0.5 - sy);
+      const d = hyp(stx + dx + 0.5 - sx, sty + dy + 0.5 - sy);
       if (d < bd) { bd = d; best = [stx + dx, sty + dy]; }
     }
     if (best) [stx, sty] = best;

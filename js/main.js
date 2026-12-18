@@ -1,19 +1,20 @@
 // Entry point: game loop, camera, selection & command handling, save/load, menus.
-import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, BUILD_MENU, TILE_RES, PLAYER_COLORS, HOUSE_TIERS, GOALS, RES_ICON, JOBS, BUILD_GROUPS, CONSUME, TRADE, GATE, FANTASY_MAX, WALL_UPGRADE, CLAIM, DIFFICULTY, DIFFICULTY_IDS } from './config.js';
-import { cmdTradeOrder, tradePrice, tradeCost, portStatus, traders, guardsOf, stockLeft } from './sites.js';
-import { planWall, buildWall, WALL_WHY, cmdMakeGate, cmdUpgradeWall, cmdCancelUpgrade, cmdPost, gateGroup, postedTo, setGateMode, yardStatus, masonWork, isGate, isWall } from './walls.js';
-import { houseInfo, inputsOf, outputOf, supplierCandidates, linkedSuppliers, toggleRoute, routesOf, corridorsOf, depositsInRadius, setDig, DIG_GOOD } from './economy.js';
+import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, BUILD_MENU, TILE_RES, PLAYER_COLORS, HOUSE_TIERS, GOALS, RES_ICON, JOBS, BUILD_GROUPS, CONSUME, TRADE, GATE, FANTASY_MAX, WALL_UPGRADE, CLAIM, DIFFICULTY, DIFFICULTY_IDS, SIM_TICK } from './config.js';
+import { tradePrice, tradeCost, portStatus, traders, guardsOf, stockLeft } from './sites.js';
+import { planWall, WALL_WHY, gateGroup, postedTo, yardStatus, masonWork, isGate, isWall } from './walls.js';
+import { houseInfo, inputsOf, outputOf, supplierCandidates, linkedSuppliers, routesOf, corridorsOf, depositsInRadius, DIG_GOOD } from './economy.js';
 import { idx } from './map.js';
 import * as S from './sim.js';
 import { aiUpdate } from './ai.js';
 import { createRenderer, towersInReach } from './render.js';
 import { attachInput } from './input.js';
-import { planRoad, buildRoad, removeRoad, roadCost, roadProblem, pendingRoad, cancelRoadJob } from './roads.js';
+import { planRoad, roadCost, roadProblem, pendingRoad } from './roads.js';
 import { initUI, costText, coinHtml } from './ui.js';
 import { createTutorial, TUTORIAL_BONUS, TUTORIAL_SEED } from './tutorial.js';
 import { rates } from './stats.js';
 import * as MF from './mapfile.js';
 import { renderFlowMap } from './flowmap.js';
+import { apply } from './commands.js';
 
 const VERSION = 'v0.5.3';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
@@ -30,6 +31,10 @@ const R = createRenderer(canvas, mini);
 const ui = initUI();
 
 let state = null;
+// the player this device controls; every change to the game goes through issue() as a command object
+// (single player: applied at once; multiplayer later: sent to the relay and applied at the agreed tick)
+const ME = 0;
+const issue = cmd => apply(state, { p: ME, ...cmd });
 let running = false;
 let speed = 1;
 const cam = { x: 0, y: 0, z: 1.4, vx: 0, vy: 0 };
@@ -60,10 +65,13 @@ function hudInsets() {
 }
 function centerOn(x, y) { const { W, H } = R.size; cam.x = x * TILE - W / 2 / cam.z; cam.y = y * TILE - H / 2 / cam.z + 40 / cam.z; clampCam(); }
 const toWorld = (sx, sy) => [(cam.x + sx / cam.z) / TILE, (cam.y + sy / cam.z) / TILE];
+const toScreen = (wx, wy) => [(wx * TILE - cam.x) * cam.z, (wy * TILE - cam.y) * cam.z];
+// test hook: index.html?debug exposes the running game to test scripts (window.__st)
+if (/[?&]debug\b/.test(location.search)) window.__st = { get state() { return state; }, issue: c => issue(c), cam, sel, toScreen, ME };
 
 // ---------- selection helpers ----------
 const selEnts = () => [...sel.selected].map(id => state.byId.get(id)).filter(Boolean);
-const ownUnits = () => selEnts().filter(e => e.kind === 'u' && e.owner === 0);
+const ownUnits = () => selEnts().filter(e => e.kind === 'u' && e.owner === ME);
 const tut = createTutorial({ getState: () => state, sel, cam, centerOn: (x, y) => { cam.vx = cam.vy = 0; centerOn(x, y); }, selEnts: () => selEnts(), overlayOpen: () => ui.overlayOpen(), coinHtml, openMenu: () => openMenu(), size: () => R.size });
 function select(ids) { sel.selected = new Set(ids); sel.mode = null; sel.buildGroup = null; }
 function deselect() { select([]); sel.inspect = null; }
@@ -106,9 +114,9 @@ function onTap(sx, sy) {
 
   if (sel.mode === 'patrol') {
     const b = hit.building;
-    if (!b || b.owner !== 0 || b.type !== 'tower' || !b.done) { ui.toast('Tap one of your Watch Towers'); return; }
+    if (!b || b.owner !== ME || b.type !== 'tower' || !b.done) { ui.toast('Tap one of your Watch Towers'); return; }
     if (!sel.patrolFirst) { sel.patrolFirst = b.id; ui.toast('Now tap the second tower'); return; }
-    const err = S.cmdPatrol(state, [...sel.selected], sel.patrolFirst, b.id);
+    const err = issue({ t: 'patrol', ids: [...sel.selected], a: sel.patrolFirst, b: b.id });
     if (err) { ui.toast(err); sel.patrolFirst = null; return; }
     sel.mode = null; sel.patrolFirst = null;
     ui.toast('💂 Patrolling – the land between the towers is yours while they keep watch');
@@ -117,20 +125,20 @@ function onTap(sx, sy) {
   if (sel.mode === 'routes') {
     const c = state.byId.get(sel.routeFor);
     const b = hit.building;
-    if (!c || !b || b.owner !== 0) { ui.toast('Tap a highlighted building to link or unlink it'); return; }
-    const r = toggleRoute(state, b.id, c.id);
+    if (!c || !b || b.owner !== ME) { ui.toast('Tap a highlighted building to link or unlink it'); return; }
+    const r = issue({ t: 'route', from: b.id, to: c.id });
     if (r === null) ui.toast(b === c ? 'Tap the suppliers, not the building itself' : `${BUILDINGS[b.type].name} can't supply the ${BUILDINGS[c.type].name} (wrong goods or more than 12 tiles away)`);
     else ui.toast(r ? `🔗 ${BUILDINGS[b.type].name} now delivers to the ${BUILDINGS[c.type].name}` : `Unlinked – it delivers to the storehouse`);
     return;
   }
   if (sel.mode === 'rally') {
     const b = selEnts().find(e => e.kind === 'b');
-    if (b) b.rally = hit.res && TILE_RES[hit.res.type] ? { x: hit.res.tx + 0.5, y: hit.res.ty + 0.5, res: true, tx: hit.res.tx, ty: hit.res.ty } : { x: wx, y: wy };
+    if (b) issue({ t: 'rally', bid: b.id, rally: hit.res && TILE_RES[hit.res.type] ? { x: hit.res.tx + 0.5, y: hit.res.ty + 0.5, res: true, tx: hit.res.tx, ty: hit.res.ty } : { x: wx, y: wy } });
     sel.mode = null; marker(wx, wy, '#fff');
     return;
   }
   if (sel.mode === 'amove' && mine.length) {
-    S.cmdMove(state, mine.map(u => u.id), wx, wy, true);
+    issue({ t: 'move', ids: mine.map(u => u.id), x: wx, y: wy, amove: true });
     sel.mode = null; marker(wx, wy, '#ff5a4a');
     return;
   }
@@ -138,51 +146,51 @@ function onTap(sx, sy) {
   if (mine.length) {
     // assigned villagers (farmers, loggers, millers, ...) are locked: orders only go to the free ones
     const free = mine.filter(u => !S.jobOf(state, u));
-    if (!free.length && !(hit.unit && hit.unit.owner === 0)) {
-      if (hit.building && hit.building.owner === 0) { select([hit.building.id]); return; }
+    if (!free.length && !(hit.unit && hit.unit.owner === ME)) {
+      if (hit.building && hit.building.owner === ME) { select([hit.building.id]); return; }
       ui.toast(`🔒 ${mine.length > 1 ? 'These villagers are' : 'This villager is'} assigned – tap 🔓 Release first`);
       return;
     }
-    if (free.length < mine.length && !(hit.unit && hit.unit.owner === 0)) ui.toast(`🔒 ${mine.length - free.length} assigned villager${mine.length - free.length > 1 ? 's stay' : ' stays'} at work`);
+    if (free.length < mine.length && !(hit.unit && hit.unit.owner === ME)) ui.toast(`🔒 ${mine.length - free.length} assigned villager${mine.length - free.length > 1 ? 's stay' : ' stays'} at work`);
     mine = free.length ? free : mine;
     const ids = mine.map(u => u.id);
     const vills = mine.filter(u => u.type === 'villager');
     if (hit.unit) {
-      if (hit.unit.owner !== 0) { S.cmdAttack(state, ids, hit.unit.id); marker(hit.unit.x, hit.unit.y, '#ff5a4a'); return; }
+      if (hit.unit.owner !== ME) { issue({ t: 'attack', ids, target: hit.unit.id }); marker(hit.unit.x, hit.unit.y, '#ff5a4a'); return; }
       return selectUnitTap(hit.unit, now);
     }
-    if (vills.length && !hit.building && pendingRoad(state, idx(Math.floor(wx), Math.floor(wy)))) { S.cmdPave(state, vills.map(v => v.id), 0); marker(wx, wy, '#f0c040'); return; }
+    if (vills.length && !hit.building && pendingRoad(state, idx(Math.floor(wx), Math.floor(wy)))) { issue({ t: 'pave', ids: vills.map(v => v.id) }); marker(wx, wy, '#f0c040'); return; }
     if (hit.building) {
       const b = hit.building;
-      if (b.owner < 0 || (BUILDINGS[b.type].special && b.owner !== 0)) {
-        const [cx, cy] = S.centerOf(b); S.cmdMove(state, ids, cx, cy); marker(wx, wy, '#fff');
+      if (b.owner < 0 || (BUILDINGS[b.type].special && b.owner !== ME)) {
+        const [cx, cy] = S.centerOf(b); issue({ t: 'move', ids, x: cx, y: cy }); marker(wx, wy, '#fff');
         ui.toast(b.type === 'castle' && guardsOf(state, b).length ? '⚔️ Guarded – beat its guards first, then keep a unit next to it' : `Keep a unit next to it for ${S.claimTime(b)} s, with no rival unit close, to claim it`);
         return;
       }
-      if (b.owner !== 0) { S.cmdAttack(state, ids, b.id); marker(wx, wy, '#ff5a4a'); return; }
+      if (b.owner !== ME) { issue({ t: 'attack', ids, target: b.id }); marker(wx, wy, '#ff5a4a'); return; }
       if (isGate(b) && mine.some(u => UNITS[u.type].military)) {
-        const left = cmdPost(state, mine.filter(u => UNITS[u.type].military).map(u => u.id), b.id);
+        const left = issue({ t: 'post', ids: mine.filter(u => UNITS[u.type].military).map(u => u.id), gate: b.id });
         ui.toast(left ? `🛡️ The gate post is full (${GATE.posts} per gate) – ${left} stay${left > 1 ? '' : 's'} free` : '🛡️ Posted at the gate – archers go onto the wall, the rest hold behind the gate');
         marker(wx, wy, '#f0c040'); return;
       }
-      if (vills.length && b.type === 'castle' && stockLeft(b)) { S.cmdLoot(state, vills.map(v => v.id), b.id); ui.toast('🏚️ Carrying the castle\'s goods to the storehouse'); marker(wx, wy, '#f0c040'); return; }
+      if (vills.length && b.type === 'castle' && stockLeft(b)) { issue({ t: 'loot', ids: vills.map(v => v.id), bid: b.id }); ui.toast('🏚️ Carrying the castle\'s goods to the storehouse'); marker(wx, wy, '#f0c040'); return; }
       if (vills.length && BUILDINGS[b.type].masonBuilt && (!b.done || b.hp < BUILDINGS[b.type].hp)) { ui.toast('🧱 Only a Mason builds and repairs stone walls – build a 🏗️ Mason\'s Yard and give it a worker'); return; }
-      if (vills.length && b.demolishing) { S.cmdHelpDemolish(state, vills.map(v => v.id), b.id); marker(wx, wy, '#f0c040'); return; }
-      if (vills.length && !b.done) { S.cmdBuild(state, vills.map(v => v.id), b.id); marker(wx, wy, '#f0c040'); return; }
-      if (vills.length && b.type !== 'farm' && b.hp < BUILDINGS[b.type].hp) { S.cmdRepair(state, vills.map(v => v.id), b.id); marker(wx, wy, '#f0c040'); return; }
-      if (vills.length && (BUILDINGS[b.type].prod || BUILDINGS[b.type].trade || BUILDINGS[b.type].mason)) { const w = S.cmdWork(state, vills.map(v => v.id), b.id); if (w) ui.toast(`No free place at the ${BUILDINGS[b.type].name} for ${w} villager${w > 1 ? 's' : ''} – ${S.workerSlots(b)} worker${S.workerSlots(b) > 1 ? 's' : ''} each`); marker(wx, wy, '#f0c040'); return; }
-      if (vills.length && b.type === 'farm') { const w = S.cmdFarm(state, vills.map(v => v.id), b.id); if (w) ui.toast(`🌾 No free field for ${w} villager${w > 1 ? 's' : ''} – one farmer per field`); marker(wx, wy, '#f0c040'); return; }
-      if (vills.length && BUILDINGS[b.type].dropoff && vills.some(v => v.carry.n > 0)) { S.cmdDropoff(state, vills.map(v => v.id), b.id); marker(wx, wy, '#f0c040'); return; }
+      if (vills.length && b.demolishing) { issue({ t: 'helpDemolish', ids: vills.map(v => v.id), bid: b.id }); marker(wx, wy, '#f0c040'); return; }
+      if (vills.length && !b.done) { issue({ t: 'build', ids: vills.map(v => v.id), bid: b.id }); marker(wx, wy, '#f0c040'); return; }
+      if (vills.length && b.type !== 'farm' && b.hp < BUILDINGS[b.type].hp) { issue({ t: 'repair', ids: vills.map(v => v.id), bid: b.id }); marker(wx, wy, '#f0c040'); return; }
+      if (vills.length && (BUILDINGS[b.type].prod || BUILDINGS[b.type].trade || BUILDINGS[b.type].mason)) { const w = issue({ t: 'work', ids: vills.map(v => v.id), bid: b.id }); if (w) ui.toast(`No free place at the ${BUILDINGS[b.type].name} for ${w} villager${w > 1 ? 's' : ''} – ${S.workerSlots(b)} worker${S.workerSlots(b) > 1 ? 's' : ''} each`); marker(wx, wy, '#f0c040'); return; }
+      if (vills.length && b.type === 'farm') { const w = issue({ t: 'farm', ids: vills.map(v => v.id), bid: b.id }); if (w) ui.toast(`🌾 No free field for ${w} villager${w > 1 ? 's' : ''} – one farmer per field`); marker(wx, wy, '#f0c040'); return; }
+      if (vills.length && BUILDINGS[b.type].dropoff && vills.some(v => v.carry.n > 0)) { issue({ t: 'dropoff', ids: vills.map(v => v.id), bid: b.id }); marker(wx, wy, '#f0c040'); return; }
       select([b.id]); return;
     }
     if (hit.res && vills.length) {
-      if (S.cmdGather(state, vills.map(v => v.id), hit.res.tx, hit.res.ty) === 'mine-only') { ui.toast('⛏️ Iron is dug by a Mine – build one touching the deposit'); return; }
+      if (issue({ t: 'gather', ids: vills.map(v => v.id), tx: hit.res.tx, ty: hit.res.ty }) === 'mine-only') { ui.toast('⛏️ Iron is dug by a Mine – build one touching the deposit'); return; }
       const others = mine.filter(u => u.type !== 'villager');
-      if (others.length) S.cmdMove(state, others.map(u => u.id), wx, wy);
+      if (others.length) issue({ t: 'move', ids: others.map(u => u.id), x: wx, y: wy });
       marker(hit.res.tx + 0.5, hit.res.ty + 0.5, '#f0c040');
       return;
     }
-    S.cmdMove(state, ids, wx, wy);
+    issue({ t: 'move', ids, x: wx, y: wy });
     marker(wx, wy, '#7cff7c');
     return;
   }
@@ -194,11 +202,11 @@ function onTap(sx, sy) {
 }
 
 function selectUnitTap(u, now) {
-  if (u.owner === 0 && lastTap.id === u.id && now - lastTap.t < 400) {
+  if (u.owner === ME && lastTap.id === u.id && now - lastTap.t < 400) {
     // double tap: all own units of that type on screen
     const { W, H } = R.size;
     const [x0, y0] = toWorld(0, 0), [x1, y1] = toWorld(W, H);
-    select(state.ents.filter(e => e.kind === 'u' && e.owner === 0 && e.type === u.type && S.jobOf(state, e) === S.jobOf(state, u) && e.x >= x0 && e.x <= x1 && e.y >= y0 && e.y <= y1).map(e => e.id));
+    select(state.ents.filter(e => e.kind === 'u' && e.owner === ME && e.type === u.type && S.jobOf(state, e) === S.jobOf(state, u) && e.x >= x0 && e.x <= x1 && e.y >= y0 && e.y <= y1).map(e => e.id));
   } else select([u.id]);
   lastTap = { id: u.id, t: now };
   sel.inspect = null;
@@ -207,7 +215,7 @@ function selectUnitTap(u, now) {
 function onBox(x0, y0, x1, y1) {
   const [a, b] = toWorld(Math.min(x0, x1), Math.min(y0, y1));
   const [c, d] = toWorld(Math.max(x0, x1), Math.max(y0, y1));
-  const ids = state.ents.filter(e => e.kind === 'u' && e.owner === 0 && e.x >= a && e.x <= c && e.y >= b && e.y <= d).map(e => e.id);
+  const ids = state.ents.filter(e => e.kind === 'u' && e.owner === ME && e.x >= a && e.x <= c && e.y >= b && e.y <= d).map(e => e.id);
   if (ids.length) select(ids);
   setBoxMode(false);
 }
@@ -219,20 +227,20 @@ let boxMode = false;
 function setBoxMode(on) { boxMode = on; document.getElementById('btn-box').classList.toggle('on', on); }
 document.getElementById('btn-box').addEventListener('click', () => setBoxMode(!boxMode));
 document.getElementById('btn-idle').addEventListener('click', () => {
-  const idle = state.ents.filter(e => e.type === 'villager' && e.owner === 0 && !e.task);
+  const idle = state.ents.filter(e => e.type === 'villager' && e.owner === ME && !e.task);
   if (!idle.length) return ui.toast('No idle villagers');
   const u = idle[idleCycle++ % idle.length];
   select([u.id]); centerOn(u.x, u.y);
 });
 document.getElementById('btn-army').addEventListener('click', () => {
-  const army = state.ents.filter(e => e.kind === 'u' && e.owner === 0 && UNITS[e.type].military);
+  const army = state.ents.filter(e => e.kind === 'u' && e.owner === ME && UNITS[e.type].military);
   if (!army.length) return ui.toast('No military units');
   select(army.map(a => a.id));
   const cx = army.reduce((s, a) => s + a.x, 0) / army.length, cy = army.reduce((s, a) => s + a.y, 0) / army.length;
   centerOn(cx, cy);
 });
 document.getElementById('btn-tc').addEventListener('click', () => {
-  const tcs = state.ents.filter(e => e.type === 'towncenter' && e.owner === 0);
+  const tcs = state.ents.filter(e => e.type === 'towncenter' && e.owner === ME);
   if (!tcs.length) return;
   const tc = tcs[idleCycle++ % tcs.length];
   select([tc.id]); centerOn(tc.tx + 1.5, tc.ty + 1.5);
@@ -248,7 +256,7 @@ mini.addEventListener('pointerdown', e => {
 function buildPanel() {
   if (!state) return;
   const es = selEnts();
-  const res = state.players[0].res;
+  const res = state.players[ME].res;
   if (sel.placing) {
     const def = BUILDINGS[sel.placing];
     return ui.setPanel({
@@ -274,11 +282,11 @@ function buildPanel() {
         { icon: '🛤️', label: 'Build', onClick: () => { r.erase = false; } },
         { icon: '✔︎', label: 'Done', onClick: () => { sel.mode = null; } },
       ] : [
-        { icon: '✓', label: 'Build', cls: 'ok', cost: n ? costText(roadCost(n)) : '', disabled: !n || !S.canAfford(state, 0, cost), onClick: confirmRoad },
+        { icon: '✓', label: 'Build', cls: 'ok', cost: n ? costText(roadCost(n)) : '', disabled: !n || !S.canAfford(state, ME, cost), onClick: confirmRoad },
         { icon: '↩︎', label: 'New start', disabled: !r.a, onClick: () => { r.a = null; r.plan = null; } },
         { icon: '🧹', label: 'Remove', onClick: () => { r.erase = true; r.a = null; r.plan = null; } },
         { icon: '✔︎', label: 'Done', onClick: () => { sel.mode = null; } },
-      ] }, `road|${r.erase}|${r.a}|${n}|${S.canAfford(state, 0, cost)}`);
+      ] }, `road|${r.erase}|${r.a}|${n}|${S.canAfford(state, ME, cost)}`);
   }
   if (sel.mode === 'wall') {
     const w = sel.wall, plan = w.plan && w.plan.fresh ? w.plan : null;
@@ -288,20 +296,20 @@ function buildPanel() {
       gate: 'Tap a tile of your wall to turn it into a gate (1–3 touching tiles make one gate)',
       upgrade: 'Tap a wooden wall: it and the wooden wall joined to it become stone, as far as your stone goes',
     };
-    const masons = state.ents.some(u => u.kind === 'u' && u.owner === 0 && S.jobOf(state, u) === 'Mason');
+    const masons = state.ents.some(u => u.kind === 'u' && u.owner === ME && S.jobOf(state, u) === 'Mason');
     const note = w.tool === 'line' ? (w.kind === 'stone' ? `Stone wall: ${costText(BUILDINGS.stonewall.cost)} a tile, 400 HP. ${masons ? 'Your Masons build it.' : '⚠️ Only a Mason builds stone walls – build a 🏗️ Mason\'s Yard (Military) and give it a worker.'}` : `Palisade: ${costText(BUILDINGS.palisade.cost)} a tile, 120 HP; a free villager builds it.`) + ' Walls block everyone; your own units pass through your gates.'
       : w.tool === 'gate' ? `Gate: ${costText(BUILDINGS.gate.cost)} (wood) or ${costText(BUILDINGS.stonegate.cost)} (stone). Select soldiers and tap a gate to post them there (up to ${GATE.posts}).`
       : `Stone: ${costText(BUILDINGS.stonewall.cost)} a wall tile, ${costText(BUILDINGS.stonegate.cost)} a gate. ${masons ? 'Your Masons do the work.' : '⚠️ Needs a Mason (🏗️ Mason\'s Yard + worker).'}`;
     const tool = (id, icon, label) => ({ icon, label, cls: w.tool === id ? 'on' : '', onClick: () => { w.tool = id; w.a = null; w.plan = null; } });
     return ui.setPanel({ icon: '🧱', title: { line: w.kind === 'stone' ? 'Build stone wall' : 'Build palisade', gate: 'Make a gate', upgrade: 'Upgrade to stone' }[w.tool], sub: subs[w.tool], note,
       buttons: [
-        ...(w.tool === 'line' ? [{ icon: '✓', label: 'Build', cls: 'ok', cost: n ? costText(plan.cost) : '', disabled: !n || !S.canAfford(state, 0, plan.cost), onClick: confirmWall }] : []),
+        ...(w.tool === 'line' ? [{ icon: '✓', label: 'Build', cls: 'ok', cost: n ? costText(plan.cost) : '', disabled: !n || !S.canAfford(state, ME, plan.cost), onClick: confirmWall }] : []),
         { icon: '🪵', label: 'Palisade', cls: w.tool === 'line' && w.kind === 'wood' ? 'on' : '', onClick: () => { w.tool = 'line'; w.kind = 'wood'; replanWall(); } },
         { icon: '🧱', label: 'Stone wall', cls: w.tool === 'line' && w.kind === 'stone' ? 'on' : '', onClick: () => { w.tool = 'line'; w.kind = 'stone'; replanWall(); } },
         tool('gate', '🚪', 'Gate'), tool('upgrade', '⬆️', 'To stone'),
         ...(w.tool === 'line' ? [{ icon: '↩︎', label: 'New start', disabled: !w.a, onClick: () => { w.a = null; w.plan = null; } }] : []),
         { icon: '✔︎', label: 'Done', onClick: () => { sel.mode = null; } },
-      ] }, `wall|${w.tool}|${w.kind}|${w.a}|${n}|${masons}|${plan && S.canAfford(state, 0, plan.cost)}`);
+      ] }, `wall|${w.tool}|${w.kind}|${w.a}|${n}|${masons}|${plan && S.canAfford(state, ME, plan.cost)}`);
   }
   if (sel.mode === 'patrol') {
     return ui.setPanel({ icon: '🔁', title: 'Patrol route', sub: sel.patrolFirst ? 'Tap the second Watch Tower (max 20 tiles away)' : 'Tap the first Watch Tower',
@@ -331,7 +339,7 @@ function buildPanel() {
     return ui.setPanel({ note: 'Tap a unit or building to select it. Drag to scroll, pinch to zoom. ⬚ = box select.' }, 'none');
   }
   const first = es[0];
-  const own = first.owner === 0;
+  const own = first.owner === ME;
   const affordSig = Object.values(res).map(v => Math.floor(v / 5)).join(',');
 
   if (first.kind === 'u') {
@@ -351,7 +359,7 @@ function buildPanel() {
     if (es.length === 1 && first.type === 'villager' && first.carry.n) sub += ` · carrying ${first.carry.n} ${first.carry.res}`;
     const buttons = [];
     if (own && assigned.length) {
-      buttons.push({ icon: '🔓', label: assigned.length > 1 ? `Release ${assigned.length}` : 'Release', onClick: () => { S.cmdStop(state, assigned.map(u => u.id)); ui.toast(`🔓 Released – ${assigned.length > 1 ? 'they are' : 'the villager is'} free for new orders`); } });
+      buttons.push({ icon: '🔓', label: assigned.length > 1 ? `Release ${assigned.length}` : 'Release', onClick: () => { issue({ t: 'stop', ids: assigned.map(u => u.id) }); ui.toast(`🔓 Released – ${assigned.length > 1 ? 'they are' : 'the villager is'} free for new orders`); } });
       const wp = first.task && (first.task.id || (first.task.ids && first.task.ids[0]) || (first.task.resume && first.task.resume.ids && first.task.resume.ids[0]));
       if (es.length === 1 && wp && first.task.k !== 'attack') buttons.push({ icon: '📍', label: 'Workplace', onClick: () => { const p = state.byId.get(wp); if (p) { select([p.id]); centerOn(...S.centerOf(p)); } } });
     }
@@ -362,19 +370,19 @@ function buildPanel() {
           buttons.push({ icon: '‹', label: 'Back', cls: 'back', onClick: () => { sel.buildGroup = null; } });
           for (const t of group.items) {
             const def = BUILDINGS[t];
-            buttons.push({ icon: ICON[t], label: def.short || def.name, cost: costText(def.cost), disabled: !S.canAfford(state, 0, def.cost), onClick: () => startPlacing(t) });
+            buttons.push({ icon: ICON[t], label: def.short || def.name, cost: costText(def.cost), disabled: !S.canAfford(state, ME, def.cost), onClick: () => startPlacing(t) });
           }
           if (group.id === 'army') buttons.push({ icon: '🧱', label: 'Walls', cost: `${costText(BUILDINGS.palisade.cost)}/tile`, onClick: startWalls });
         } else for (const g of BUILD_GROUPS) {
           // a group is dimmed when nothing in it is affordable
-          const any = g.items.some(t => S.canAfford(state, 0, BUILDINGS[t].cost));
+          const any = g.items.some(t => S.canAfford(state, ME, BUILDINGS[t].cost));
           buttons.push({ icon: g.icon, label: g.label, cls: 'group', disabled: !any, onClick: () => { sel.buildGroup = g.id; } });
         }
         if (!group) buttons.push({ icon: '🛤️', label: 'Roads', cls: 'group', onClick: startRoads });
       }
       if (es.some(u => u.type === 'watchman' && !S.jobOf(state, u))) buttons.push({ icon: '🔁', label: 'Patrol', onClick: () => { sel.selected = new Set(es.filter(u => u.type === 'watchman' && !S.jobOf(state, u)).map(u => u.id)); sel.mode = 'patrol'; sel.patrolFirst = null; } });
       if (es.some(u => UNITS[u.type].military && !S.jobOf(state, u))) buttons.push({ icon: '⚔️', label: 'Attack move', onClick: () => { sel.mode = 'amove'; } });
-      if (es.length > assigned.length) buttons.push({ icon: '✋', label: 'Stop', onClick: () => S.cmdStop(state, es.filter(u => !S.jobOf(state, u)).map(e => e.id)) });
+      if (es.length > assigned.length) buttons.push({ icon: '✋', label: 'Stop', onClick: () => issue({ t: 'stop', ids: es.filter(u => !S.jobOf(state, u)).map(e => e.id) }) });
     }
     const hp = es.length === 1 ? [first.hp, S.maxHp(first)] : null;
     return ui.setPanel({ icon, title: title2, sub, hp, buttons, close: deselect },
@@ -415,12 +423,12 @@ function buildPanel() {
   else if (own && def.dropoff) sub = 'Villagers drop off resources here';
   if (own && b.done && b.type === 'farm') {
     const farmer = S.activeFarmer(state, b);
-    if (farmer) buttons.push({ icon: '🔓', label: 'Release', onClick: () => { S.cmdStop(state, [farmer.id]); ui.toast('🔓 Farmer released'); } });
+    if (farmer) buttons.push({ icon: '🔓', label: 'Release', onClick: () => { issue({ t: 'stop', ids: [farmer.id] }); ui.toast('🔓 Farmer released'); } });
     const wheat = b.crop === 'wheat';
-    buttons.push({ icon: wheat ? '🌾' : '🍖', label: wheat ? 'Crop: wheat' : 'Crop: food', onClick: () => { S.cmdSetCrop(state, b.id, wheat ? 'food' : 'wheat'); ui.toast(wheat ? '🍖 This field now grows food' : '🌾 This field now grows wheat for the mill'); } });
+    buttons.push({ icon: wheat ? '🌾' : '🍖', label: wheat ? 'Crop: wheat' : 'Crop: food', onClick: () => { issue({ t: 'crop', bid: b.id, crop: wheat ? 'food' : 'wheat' }); ui.toast(wheat ? '🍖 This field now grows food' : '🌾 This field now grows wheat for the mill'); } });
     const on = b.resow !== false;
     buttons.push({ icon: on ? '🔁' : '⏸️', label: on ? 'Auto-resow on' : 'Auto-resow off', cls: on ? 'on' : '',
-      onClick: () => { const n = S.cmdSetResow(state, b.id, !on); ui.toast(`🌾 Auto-resow ${!on ? 'on' : 'off'}${n > 1 ? ` for ${n} connected fields` : ''}`); } });
+      onClick: () => { const n = issue({ t: 'resow', bid: b.id, on: !on }); ui.toast(`🌾 Auto-resow ${!on ? 'on' : 'off'}${n > 1 ? ` for ${n} connected fields` : ''}`); } });
   }
   if (own && b.done && def.prod) {
     const outText = def.gather ? '1' + RES_ICON[outputOf(b)] : Object.entries(def.prod.out).map(([k, v]) => v + RES_ICON[k]).join('');
@@ -432,7 +440,7 @@ function buildPanel() {
       // show the choice whenever there is something else to dig (also when the current deposit is used up)
       if (kinds.some(code => code !== b.dig)) for (const code of kinds) {
         const g = DIG_GOOD[code];
-        buttons.push({ icon: RES_ICON[g], label: `Dig ${g}`, cls: b.dig === code ? 'on' : '', onClick: () => { if (b.dig !== code && setDig(state, b, code)) ui.toast(`⛏️ The mine now digs ${g}`); } });
+        buttons.push({ icon: RES_ICON[g], label: `Dig ${g}`, cls: b.dig === code ? 'on' : '', onClick: () => { if (b.dig !== code && issue({ t: 'dig', bid: b.id, code })) ui.toast(`⛏️ The mine now digs ${g}`); } });
       }
     }
     const status = { nofish: '🐟 No fish left within 7 tiles – it recovers slowly', nores: b.type === 'lumberjack' ? '🌲 No trees left within 6 tiles' : depositsInRadius(state, b).length ? `⛏️ No ${outputOf(b)} left in reach – switch below` : '⛏️ Nothing left to dig within 5 tiles', working: `Working ${Math.floor((b.pt || 0) * 100)}%`, noworker: '👷 No worker – tap it with a villager', noinput: `Waiting for ${(b.missing || []).map(k => RES_ICON[k] + ' ' + k).join(', ')}`, full: 'Storage full – cart on its way', nostore: '📦 No Storehouse/Town Center within 16 tiles' }[b.status] || '';
@@ -445,51 +453,51 @@ function buildPanel() {
     sub = `👷 ${workers.length}/${slots} · ` + sub;
     if (def.fish) note = `The fisher rows out to spots with fish within ${def.fish.radius} tiles and moves on when a spot is fished out (it recovers slowly) · fish stored ${Math.floor(b.out || 0)} · delivers to: ${targets.length ? targets.join(', ') : 'storehouse'}`;
     if (def.gather) note = `${JOBS[b.type]}s ${b.type === 'lumberjack' ? 'fell trees' : 'dig ' + outputOf(b)} within ${def.gather.radius} tiles, ${def.gather.rateMul}× faster than villagers` + (out ? ` · ${outputOf(b)} stored ${Math.floor(b.out || 0)} · delivers to: ${targets.length ? targets.join(', ') + ' (storehouse when full)' : 'storehouse'}` : '');
-    if (workers.length) buttons.push({ icon: '🔓', label: 'Release', onClick: () => { S.cmdStop(state, workers.map(w => w.id)); ui.toast(`🔓 ${workers.length} worker${workers.length > 1 ? 's' : ''} released`); } });
+    if (workers.length) buttons.push({ icon: '🔓', label: 'Release', onClick: () => { issue({ t: 'stop', ids: workers.map(w => w.id) }); ui.toast(`🔓 ${workers.length} worker${workers.length > 1 ? 's' : ''} released`); } });
     if (workers.length < slots) buttons.push({ icon: '👷', label: 'Get worker', onClick: () => {
       const [cx, cy] = S.centerOf(b);
-      const cand = state.ents.filter(e => e.type === 'villager' && e.owner === 0 && (!e.task || e.task.k === 'gather'))
+      const cand = state.ents.filter(e => e.type === 'villager' && e.owner === ME && (!e.task || e.task.k === 'gather'))
         .sort((a, c) => (!!a.task - !!c.task) || Math.hypot(a.x - cx, a.y - cy) - Math.hypot(c.x - cx, c.y - cy));
       if (!cand.length) return ui.toast('No idle or gathering villager available');
-      S.cmdWork(state, [cand[0].id], b.id); ui.toast('👷 A villager is on the way');
+      issue({ t: 'work', ids: [cand[0].id], bid: b.id }); ui.toast('👷 A villager is on the way');
     } });
   }
   if (BUILDINGS[b.type].special) Object.assign(info, sitePanel(b, own, buttons));
   if (BUILDINGS[b.type].wall) Object.assign(info, wallPanel(b, own, buttons));
   if (own && b.type === 'masonyard' && b.done) {
-    const st = yardStatus(state, b), todo = masonWork(state, 0).length;
+    const st = yardStatus(state, b), todo = masonWork(state, ME).length;
     sub = `👷 ${S.activeWorkers(state, b).length}/1 · ` + ({ nomason: 'No Mason – tap it with a villager', idle: 'Mason waiting – nothing to do', working: `Mason at work · ${todo} job${todo === 1 ? '' : 's'} left` }[st]);
     note = 'The Mason builds stone walls and gates, upgrades palisades to stone and repairs stone walls (nearest job first). More yards = more Masons. Build walls with 🧱 Walls in the Military menu.';
     workerButtons(b, buttons);
   }
   if (own && b.type === 'chapel' && b.done) {
-    const served = state.ents.filter(e => e.type === 'house' && e.owner === 0 && Math.hypot(e.tx + 1 - b.tx - 1, e.ty + 1 - b.ty - 1) <= def.service).length;
+    const served = state.ents.filter(e => e.type === 'house' && e.owner === ME && Math.hypot(e.tx + 1 - b.tx - 1, e.ty + 1 - b.ty - 1) <= def.service).length;
     sub = `Serves ${served} house${served === 1 ? '' : 's'} within ${def.service} tiles`;
     note = 'Townhouses need a chapel nearby (circle).';
   }
   if (own && b.type === 'towncenter') {
-    const pl = state.players[0];
+    const pl = state.players[ME];
     buttons.push({ icon: '🛤️', label: 'Roads', onClick: startRoads });
     note = `Town: ${pl.residents || 0} residents · taxes +${(pl.taxPerMin || 0).toFixed(0)} ${RES_ICON.gold}/min` + ((pl.short || []).length ? ` · short of ${pl.short.map(n => NEED_ICON[n]).join(' ')}` : '');
   }
   if (own && b.done && def.trains) {
-    const magic = def.trains.some(t => UNITS[t].fantasy), mn = magic ? S.fantasyCount(state, 0) : 0;
+    const magic = def.trains.some(t => UNITS[t].fantasy), mn = magic ? S.fantasyCount(state, ME) : 0;
     for (const t of def.trains) {
       const u = UNITS[t];
-      buttons.push({ icon: ICON[t], label: u.name, cost: costText(u.cost), disabled: !S.canAfford(state, 0, u.cost) || (u.fantasy && mn >= FANTASY_MAX), onClick: () => { const r = S.cmdTrain(state, b.id, t); if (!r.ok) ui.toast(r.reason); } });
+      buttons.push({ icon: ICON[t], label: u.name, cost: costText(u.cost), disabled: !S.canAfford(state, ME, u.cost) || (u.fantasy && mn >= FANTASY_MAX), onClick: () => { const r = issue({ t: 'train', bid: b.id, unit: t }); if (!r.ok) ui.toast(r.reason); } });
     }
     buttons.push({ icon: '🚩', label: 'Rally point', onClick: () => { sel.mode = 'rally'; } });
-    b.queue.forEach((q, i) => queue.push({ icon: ICON[q.type], progress: q.t / UNITS[q.type].time, blocked: q.blocked, onClick: () => S.cmdCancelTrain(state, b.id, i) }));
+    b.queue.forEach((q, i) => queue.push({ icon: ICON[q.type], progress: q.t / UNITS[q.type].time, blocked: q.blocked, onClick: () => issue({ t: 'cancelTrain', bid: b.id, i }) }));
     if (b.queue[0] && b.queue[0].blocked) sub = '⚠️ Population limit – build houses';
   }
-  const lastTC = b.type === 'towncenter' && b.done && !state.ents.some(e => e !== b && !e.dead && e.owner === 0 && e.type === 'towncenter' && e.done);
+  const lastTC = b.type === 'towncenter' && b.done && !state.ents.some(e => e !== b && !e.dead && e.owner === ME && e.type === 'towncenter' && e.done);
   if (own && b.demolishing) {
     const n = state.ents.filter(u => u.kind === 'u' && !u.dead && u.task && u.task.k === 'demolish' && u.task.id === b.id).length;
     const pct = Math.floor(100 * b.demoT / S.demolishTime(b));
     sub = `🔨 Being demolished – ${pct}% · ` + (n ? `${n} villager${n > 1 ? 's' : ''} at work` : 'waiting for a free villager');
     note = `Refund when it's gone: ${costText(S.demolishRefund(b)) || 'nothing'}. Tap it with villagers selected to send more help.`;
     buttons.length = 0;
-    buttons.push({ icon: '↩︎', label: 'Stop demolishing', onClick: () => { S.cmdStopDemolish(state, b.id); ui.toast(`${def.name} keeps standing`); } });
+    buttons.push({ icon: '↩︎', label: 'Stop demolishing', onClick: () => { issue({ t: 'stopDemolish', bid: b.id }); ui.toast(`${def.name} keeps standing`); } });
   } else if (own && !lastTC && !def.special) {
     // two taps: Demolish, then confirm (resets after 3 s)
     const armed = sel.demolish === b.id && performance.now() < sel.demolishUntil;
@@ -497,7 +505,7 @@ function buildPanel() {
     buttons.push({ icon: armed ? '⚠️' : '🔨', label: armed ? 'Tap to confirm' : b.done ? 'Demolish' : 'Cancel', cls: armed ? 'danger' : '', cost: refund ? '+' + refund : '',
       onClick: () => {
         if (!armed) { sel.demolish = b.id; sel.demolishUntil = performance.now() + 3000; setTimeout(() => ui.forcePanel(), 3050); return; }
-        const err = S.cmdDemolish(state, 0, b.id);
+        const err = issue({ t: 'demolish', bid: b.id });
         sel.demolish = null;
         if (err) return ui.toast(err);
         if (!b.done) { ui.toast(`🔨 ${def.name} cancelled${refund ? ' · ' + refund + ' back' : ''}`); select([]); }
@@ -511,13 +519,13 @@ function buildPanel() {
 // worker slots of a building: release / get a worker
 function workerButtons(b, buttons) {
   const workers = S.activeWorkers(state, b), slots = S.workerSlots(b);
-  if (workers.length) buttons.push({ icon: '🔓', label: 'Release', onClick: () => { S.cmdStop(state, workers.map(w => w.id)); ui.toast(`🔓 ${workers.length} worker${workers.length > 1 ? 's' : ''} released`); } });
+  if (workers.length) buttons.push({ icon: '🔓', label: 'Release', onClick: () => { issue({ t: 'stop', ids: workers.map(w => w.id) }); ui.toast(`🔓 ${workers.length} worker${workers.length > 1 ? 's' : ''} released`); } });
   if (workers.length < slots) buttons.push({ icon: '👷', label: 'Get worker', onClick: () => {
     const [cx, cy] = S.centerOf(b);
-    const cand = state.ents.filter(e => e.type === 'villager' && e.owner === 0 && (!e.task || e.task.k === 'gather'))
+    const cand = state.ents.filter(e => e.type === 'villager' && e.owner === ME && (!e.task || e.task.k === 'gather'))
       .sort((a, c) => (!!a.task - !!c.task) || Math.hypot(a.x - cx, a.y - cy) - Math.hypot(c.x - cx, c.y - cy));
     if (!cand.length) return ui.toast('No idle or gathering villager available');
-    S.cmdWork(state, [cand[0].id], b.id); ui.toast('👷 A villager is on the way');
+    issue({ t: 'work', ids: [cand[0].id], bid: b.id }); ui.toast('👷 A villager is on the way');
   } });
 }
 
@@ -543,15 +551,15 @@ function sitePanel(b, own, buttons) {
       if (!b.claim) o.sub = `👷 ${ts}/${S.workerSlots(b)} traders · ` + ({ notrader: 'no trader – tap it with a villager', noorder: 'nothing to buy – tap a good below', nogold: `${RES_ICON.gold} not enough gold for the next load`, nostore: 'no storehouse to fetch gold from', trading: `buying: ${orders}` }[st] || '');
       for (const g of Object.keys(TRADE.goods)) {
         const cost = Math.ceil(tradeCost(b, g, TRADE.load));
-        buttons.push({ icon: RES_ICON[g], label: `Buy ${TRADE.load}`, cost: `${RES_ICON.gold}${cost}`, onClick: () => { cmdTradeOrder(state, b.id, g, TRADE.load); ui.toast(`⚖️ ${TRADE.load} ${g} on the list – about ${cost} gold at today's price`); } });
+        buttons.push({ icon: RES_ICON[g], label: `Buy ${TRADE.load}`, cost: `${RES_ICON.gold}${cost}`, onClick: () => { issue({ t: 'trade', bid: b.id, good: g, n: TRADE.load }); ui.toast(`⚖️ ${TRADE.load} ${g} on the list – about ${cost} gold at today's price`); } });
       }
-      if (orders) buttons.push({ icon: '🧹', label: 'Clear list', onClick: () => { for (const g of Object.keys(b.orders)) cmdTradeOrder(state, b.id, g, -1); } });
+      if (orders) buttons.push({ icon: '🧹', label: 'Clear list', onClick: () => { for (const g of Object.keys(b.orders)) issue({ t: 'trade', bid: b.id, good: g, n: -1 }); } });
       workerButtons(b, buttons);
     }
     o.note = `Price per unit now: ${pr} ${RES_ICON.gold}. Every unit bought makes that good 2% dearer; prices drift back slowly. Traders carry gold from the storehouse and bring the goods back (up to ${TRADE.load} a trip) – enemies can catch them on the way. ${claimNote}`;
   }
   if (b.type === 'magicschool') {
-    const n = S.fantasyCount(state, 0);
+    const n = S.fantasyCount(state, ME);
     if (own && !b.claim) o.sub = `🔮 ${n}/${FANTASY_MAX} magic units`;
     o.note = `🧝 Mage: heals the most wounded of your units nearby (+25 HP every 6 s). 🧙 Wizard: hurls a fireball at the thickest group of enemies (area damage, every 12 s). At most ${FANTASY_MAX} in all. ${claimNote}`;
   }
@@ -562,7 +570,7 @@ function sitePanel(b, own, buttons) {
 function wallPanel(b, own, buttons) {
   const o = {}, def = BUILDINGS[b.type];
   if (!own) return o;
-  const masons = state.ents.some(u => u.kind === 'u' && u.owner === 0 && S.jobOf(state, u) === 'Mason');
+  const masons = state.ents.some(u => u.kind === 'u' && u.owner === ME && S.jobOf(state, u) === 'Mason');
   if (b.upgrade) o.sub = `⬆️ Turning to stone – ${Math.floor(b.upgrade.t * 100)}%${masons ? '' : ' (needs a Mason)'}`;
   else if (b.done && b.hp < def.hp && def.masonBuilt) o.sub = `🔨 Damaged – ${masons ? 'a Mason repairs it' : 'needs a Mason to repair it'}`;
   else if (!b.done) o.sub = def.masonBuilt ? `Foundation – a Mason builds it ${Math.floor(b.progress * 100)}%${masons ? '' : ' (no Mason yet)'}` : `Foundation – a free villager builds it ${Math.floor(b.progress * 100)}%`;
@@ -571,47 +579,47 @@ function wallPanel(b, own, buttons) {
     o.title = `${def.name}${g.length > 1 ? ` (${g.length} wide)` : ''}`;
     if (b.done && !b.upgrade) o.sub = `${b.shut ? '🔒 Shut – enemies near' : '🔓 Open for your units'} · 🛡️ ${posted.length}/${GATE.posts} posted`;
     buttons.push({ icon: mode === 'close' ? '🔒' : '🔓', label: mode === 'close' ? 'Shuts if enemies near' : 'Always open for you', cls: mode === 'close' ? 'on' : '',
-      onClick: () => { setGateMode(state, b.id, mode === 'close' ? 'open' : 'close'); ui.toast(mode === 'close' ? '🔓 The gate stays open for your units even with enemies near – they may follow them in' : '🔒 The gate shuts while enemies are near – also for your units'); } });
-    if (posted.length) buttons.push({ icon: '🔓', label: `Release ${posted.length}`, onClick: () => { S.cmdStop(state, posted.map(u => u.id)); ui.toast('🛡️ Gate guards released'); } });
+      onClick: () => { issue({ t: 'gateMode', bid: b.id, mode: mode === 'close' ? 'open' : 'close' }); ui.toast(mode === 'close' ? '🔓 The gate stays open for your units even with enemies near – they may follow them in' : '🔒 The gate shuts while enemies are near – also for your units'); } });
+    if (posted.length) buttons.push({ icon: '🔓', label: `Release ${posted.length}`, onClick: () => { issue({ t: 'stop', ids: posted.map(u => u.id) }); ui.toast('🛡️ Gate guards released'); } });
     o.note = `Rivals can't pass a gate; your units and carts can. Select soldiers and tap the gate to post them (up to ${GATE.posts}): archers stand on the wall next to it (+${GATE.rangeBonus} range, half damage), others hold inside and go out against enemies within ${GATE.sally} tiles.`;
   } else o.note = `Walls block everyone. ${def.wall === 'stone' ? 'Masons repair stone walls.' : 'Villagers repair palisades.'} Enemies who find no way round break through.`;
   if (b.done && WALL_UPGRADE[b.type] && !b.upgrade) {
     const c = BUILDINGS[WALL_UPGRADE[b.type]].cost;
-    buttons.push({ icon: '⬆️', label: 'To stone (whole wall)', cost: costText(c) + '/tile', onClick: () => { const r = cmdUpgradeWall(state, 0, b.id); ui.toast(r.n ? `⬆️ ${r.n} tile${r.n > 1 ? 's' : ''} ordered${r.left ? ` – not enough stone for ${r.left} more` : ''}. A Mason does the work.` : 'Not enough stone'); } });
+    buttons.push({ icon: '⬆️', label: 'To stone (whole wall)', cost: costText(c) + '/tile', onClick: () => { const r = issue({ t: 'upgradeWall', wall: b.id }); ui.toast(r.n ? `⬆️ ${r.n} tile${r.n > 1 ? 's' : ''} ordered${r.left ? ` – not enough stone for ${r.left} more` : ''}. A Mason does the work.` : 'Not enough stone'); } });
   }
-  if (b.upgrade) buttons.push({ icon: '↩︎', label: 'Cancel upgrade', onClick: () => cmdCancelUpgrade(state, 0, b.id) });
-  if (isWall(b) && !isGate(b) && b.done) buttons.push({ icon: '🚪', label: 'Make gate', cost: costText(BUILDINGS[def.wall === 'stone' ? 'stonegate' : 'gate'].cost), onClick: () => { const err = cmdMakeGate(state, 0, b.id); ui.toast(err || '🚪 Gate ordered'); if (!err) select([]); } });
+  if (b.upgrade) buttons.push({ icon: '↩︎', label: 'Cancel upgrade', onClick: () => issue({ t: 'cancelUpgrade', wall: b.id }) });
+  if (isWall(b) && !isGate(b) && b.done) buttons.push({ icon: '🚪', label: 'Make gate', cost: costText(BUILDINGS[def.wall === 'stone' ? 'stonegate' : 'gate'].cost), onClick: () => { const err = issue({ t: 'makeGate', wall: b.id }); ui.toast(err || '🚪 Gate ordered'); if (!err) select([]); } });
   return o;
 }
 
 // ---- wall tool: line (palisade / stone), gate, upgrade ----
 function startWalls() { sel.mode = 'wall'; sel.wall = { tool: 'line', kind: 'wood', a: null, plan: null, end: null }; sel.placing = null; }
-function replanWall() { const w = sel.wall; if (!w.a) return; const p = planWall(state, 0, w.a, w.end || w.a, w.kind); w.plan = p.problem ? null : p; }
+function replanWall() { const w = sel.wall; if (!w.a) return; const p = planWall(state, ME, w.a, w.end || w.a, w.kind); w.plan = p.problem ? null : p; }
 function wallTap(tx, ty) {
   const w = sel.wall;
   const tapped = tx >= 0 && ty >= 0 && tx < MAP_W && ty < MAP_H ? state.byId.get(state.map.occ[ty * MAP_W + tx]) : null;
-  if (w.tool === 'gate') { if (!isWall(tapped) || tapped.owner !== 0) return ui.toast('Tap a tile of your wall'); const err = cmdMakeGate(state, 0, tapped.id); return ui.toast(err || '🚪 Gate ordered'); }
+  if (w.tool === 'gate') { if (!isWall(tapped) || tapped.owner !== ME) return ui.toast('Tap a tile of your wall'); const err = issue({ t: 'makeGate', wall: tapped.id }); return ui.toast(err || '🚪 Gate ordered'); }
   if (w.tool === 'upgrade') {
-    if (!isWall(tapped) || tapped.owner !== 0 || BUILDINGS[tapped.type].wall !== 'wood') return ui.toast('Tap one of your palisades or wooden gates');
-    const r = cmdUpgradeWall(state, 0, tapped.id);
+    if (!isWall(tapped) || tapped.owner !== ME || BUILDINGS[tapped.type].wall !== 'wood') return ui.toast('Tap one of your palisades or wooden gates');
+    const r = issue({ t: 'upgradeWall', wall: tapped.id });
     return ui.toast(r.n ? `⬆️ ${r.n} tile${r.n > 1 ? 's' : ''} ordered${r.left ? ` – not enough stone for ${r.left} more` : ''}` : r.left ? 'Not enough stone' : 'Nothing to upgrade there (finished wooden parts only)');
   }
   if (!w.a) {
-    const p = planWall(state, 0, [tx, ty], [tx, ty], w.kind);
+    const p = planWall(state, ME, [tx, ty], [tx, ty], w.kind);
     if (p.problem) return ui.toast(WALL_WHY[p.problem]);
     w.a = [tx, ty]; w.end = [tx, ty]; w.plan = p; return;
   }
-  const plan = planWall(state, 0, w.a, [tx, ty], w.kind);
+  const plan = planWall(state, ME, w.a, [tx, ty], w.kind);
   if (plan.problem) return ui.toast(WALL_WHY[plan.problem] || 'Can\'t build a wall there');
   w.plan = plan; w.end = [tx, ty];
 }
 function confirmWall() {
   const w = sel.wall;
   if (!w.plan || !w.plan.fresh) return;
-  const n = buildWall(state, 0, w.plan);
+  const n = issue({ t: 'wall', kind: w.plan.kind, fresh: w.plan.fresh });
   if (n < w.plan.fresh.length) ui.toast(n ? `🧱 ${n} tiles ordered – not enough for the rest` : 'Not enough resources');
   else ui.toast(`🧱 ${n} tile${n === 1 ? '' : 's'} ordered – ${w.kind === 'stone' ? 'your Masons build them' : 'free villagers build them'}`);
-  if (n) { w.a = w.end; w.plan = planWall(state, 0, w.a, w.a, w.kind); if (w.plan.problem) { w.a = null; w.plan = null; } }
+  if (n) { w.a = w.end; w.plan = planWall(state, ME, w.a, w.a, w.kind); if (w.plan.problem) { w.a = null; w.plan = null; } }
 }
 
 // Men-at-Arms, Watchmen, Crossbowmen, Villagers ...
@@ -629,60 +637,60 @@ function startRoads() { sel.mode = 'road'; sel.road = { a: null, plan: null, era
 const ROAD_WHY = { blocked: 'Roads go on open ground – not on buildings, trees or water', territory: 'Roads can only be built in your territory', unreachable: 'No way through your territory to there' };
 function roadTap(tx, ty) {
   const r = sel.road;
-  if (r.erase) { if (cancelRoadJob(state, 0, tx, ty)) ui.toast('Planned tile cancelled (stone back)'); else if (removeRoad(state, 0, tx, ty)) ui.toast('Road removed (half the stone back)'); else ui.toast('Tap a road tile to remove it'); return; }
+  if (r.erase) { if (issue({ t: 'roadCancel', x: tx, y: ty })) ui.toast('Planned tile cancelled (stone back)'); else if (issue({ t: 'roadRemove', x: tx, y: ty })) ui.toast('Road removed (half the stone back)'); else ui.toast('Tap a road tile to remove it'); return; }
   if (!r.a) {
-    const p = state.map.road[ty * MAP_W + tx] ? null : roadProblem(state, 0, tx, ty);
+    const p = state.map.road[ty * MAP_W + tx] ? null : roadProblem(state, ME, tx, ty);
     if (p) return ui.toast(ROAD_WHY[p]);
-    r.a = [tx, ty]; r.plan = planRoad(state, 0, r.a, r.a); return;
+    r.a = [tx, ty]; r.plan = planRoad(state, ME, r.a, r.a); return;
   }
-  const plan = planRoad(state, 0, r.a, [tx, ty]);
+  const plan = planRoad(state, ME, r.a, [tx, ty]);
   if (plan.problem) return ui.toast(ROAD_WHY[plan.problem] || 'Can\'t build a road there');
   r.plan = plan;
 }
 function confirmRoad() {
   const r = sel.road;
   if (!r.plan || !r.plan.tiles) return;
-  const n = buildRoad(state, 0, r.plan.tiles);
+  const n = issue({ t: 'road', tiles: r.plan.tiles });
   if (n < r.plan.newTiles) ui.toast(n ? `🛤️ ${n} tiles ordered – out of stone for the rest` : 'Not enough stone');
   else ui.toast(n ? `🛤️ ${n} road tile${n === 1 ? '' : 's'} ordered – a free villager paves them` : 'Already a road');
-  if (n) { r.a = r.plan.tiles[r.plan.tiles.length - 1]; r.plan = planRoad(state, 0, r.a, r.a); } // carry on from the end
+  if (n) { r.a = r.plan.tiles[r.plan.tiles.length - 1]; r.plan = planRoad(state, ME, r.a, r.a); } // carry on from the end
 }
 
 function startPlacing(type) {
   const def = BUILDINGS[type];
-  if (!S.canAfford(state, 0, def.cost)) return ui.toast('Not enough ' + S.missing(state, 0, def.cost).join(' & '));
+  if (!S.canAfford(state, ME, def.cost)) return ui.toast('Not enough ' + S.missing(state, ME, def.cost).join(' & '));
   sel.placing = type; sel.ghost = null; sel.placed = 0;
 }
 
 function confirmPlace() {
   if (!sel.ghost || !sel.ghost.ok) return;
   const vills = ownUnits().filter(u => u.type === 'villager').map(u => u.id);
-  const r = S.cmdPlaceBuilding(state, 0, sel.placing, sel.ghost.tx, sel.ghost.ty, vills, { queue: sel.placed > 0 });
+  const r = issue({ t: 'place', type: sel.placing, tx: sel.ghost.tx, ty: sel.ghost.ty, ids: vills, queue: sel.placed > 0 });
   if (!r.ok) { ui.toast(r.reason); return; }
   sel.placed++;
   if (r.helpers) ui.toast(`👷 ${r.helpers} idle villager${r.helpers > 1 ? 's' : ''} came to help`);
   // stay in placement mode for the same building type while affordable
   sel.ghost = null;
   const def = BUILDINGS[sel.placing];
-  if (!S.canAfford(state, 0, def.cost)) { ui.toast(`Placed ${sel.placed} – not enough ${S.missing(state, 0, def.cost).join(' & ')} for more`); sel.placing = null; }
+  if (!S.canAfford(state, ME, def.cost)) { ui.toast(`Placed ${sel.placed} – not enough ${S.missing(state, ME, def.cost).join(' & ')} for more`); sel.placing = null; }
 }
 
 // ---------- events ----------
 function handleEvents() {
   for (const ev of state.events) {
     if (ev.type === 'attacked') { ui.toast('⚠️ You are under attack!', 'bad'); alert = { x: ev.x, y: ev.y, until: performance.now() + 6000 }; vibrate(80); }
-    else if (ev.type === 'corridorLost' && ev.owner === 0) ui.toast('💂 A patrol corridor lapsed – no watchmen on that route');
-    else if (ev.type === 'townGrew' && ev.owner === 0) ui.toast(`🏘️ Your town grew – Town Center land radius now ${ev.radius}`);
-    else if (ev.type === 'houseUp' && ev.owner === 0) ui.toast(`⬆️ A house became a ${HOUSE_TIERS[ev.tier].name}`);
+    else if (ev.type === 'corridorLost' && ev.owner === ME) ui.toast('💂 A patrol corridor lapsed – no watchmen on that route');
+    else if (ev.type === 'townGrew' && ev.owner === ME) ui.toast(`🏘️ Your town grew – Town Center land radius now ${ev.radius}`);
+    else if (ev.type === 'houseUp' && ev.owner === ME) ui.toast(`⬆️ A house became a ${HOUSE_TIERS[ev.tier].name}`);
     else if (ev.type === 'provoked') ui.toast('⚔️ You attacked – the enemy will fight back now', 'bad');
-    else if (ev.type === 'fallow' && ev.owner === 0) ui.toast(`🌾 Field empty – need ${costText(BUILDINGS.farm.resowCost)} to resow`);
-    else if (ev.type === 'repairStopped' && ev.owner === 0) ui.toast('🔨 Repair stopped – not enough ' + ev.missing.join(' & '));
-    else if (ev.type === 'repaired' && ev.owner === 0) ui.toast(`🔨 ${BUILDINGS[ev.building].name} repaired`);
-    else if (ev.type === 'lostSite' && ev.owner === 0) ui.toast(`🚩 The enemy took your ${BUILDINGS[ev.building].name}!`, 'bad');
-    else if (ev.type === 'claimed') ui.toast(ev.owner === 0 ? `🏳️ You claimed the ${BUILDINGS[ev.building].name}` : `🚩 The enemy claimed a ${BUILDINGS[ev.building].name}`);
-    else if (ev.type === 'digSwitch' && ev.owner === 0) ui.toast(`⛏️ No ${ev.from} left in reach – a mine now digs ${ev.to}`);
-    else if (ev.type === 'demolished' && ev.owner === 0 && ev.done) ui.toast(`🔨 ${BUILDINGS[ev.building].name} demolished`);
-    else if (ev.type === 'built' && ev.owner === 0) ui.toast(`${ICON[ev.building]} ${BUILDINGS[ev.building].name} finished`);
+    else if (ev.type === 'fallow' && ev.owner === ME) ui.toast(`🌾 Field empty – need ${costText(BUILDINGS.farm.resowCost)} to resow`);
+    else if (ev.type === 'repairStopped' && ev.owner === ME) ui.toast('🔨 Repair stopped – not enough ' + ev.missing.join(' & '));
+    else if (ev.type === 'repaired' && ev.owner === ME) ui.toast(`🔨 ${BUILDINGS[ev.building].name} repaired`);
+    else if (ev.type === 'lostSite' && ev.owner === ME) ui.toast(`🚩 The enemy took your ${BUILDINGS[ev.building].name}!`, 'bad');
+    else if (ev.type === 'claimed') ui.toast(ev.owner === ME ? `🏳️ You claimed the ${BUILDINGS[ev.building].name}` : `🚩 The enemy claimed a ${BUILDINGS[ev.building].name}`);
+    else if (ev.type === 'digSwitch' && ev.owner === ME) ui.toast(`⛏️ No ${ev.from} left in reach – a mine now digs ${ev.to}`);
+    else if (ev.type === 'demolished' && ev.owner === ME && ev.done) ui.toast(`🔨 ${BUILDINGS[ev.building].name} demolished`);
+    else if (ev.type === 'built' && ev.owner === ME) ui.toast(`${ICON[ev.building]} ${BUILDINGS[ev.building].name} finished`);
     else if (ev.type === 'gameover') gameOver(ev.winner, ev.reason);
   }
   state.events.length = 0;
@@ -693,6 +701,8 @@ function vibrate(ms) { try { navigator.vibrate && navigator.vibrate(ms); } catch
 let last = performance.now(), hudT = 0, miniT = 0, saveT = 0;
 // The loop must never die: an error is shown on screen (so it can be reported) and the game pauses.
 let lastError = null;
+let simAcc = 0;                       // simulation time not yet stepped (less than one SIM_TICK)
+const MAX_TICKS_PER_FRAME = 16;
 function frame(now) {
   try { tick(now); }
   catch (e) { reportError(e); }
@@ -724,10 +734,12 @@ function tick(now) {
   last = now;
   if (state) {
     if (running) {
-      const dt = rdt * speed;
-      // sub-step at high speed to keep the simulation stable
-      const steps = Math.ceil(dt / 0.05);
-      for (let i = 0; i < steps; i++) { aiUpdate(state, 1, dt / steps); S.update(state, dt / steps); }
+      // fixed steps of SIM_TICK, whatever the frame rate (same result on every device: needed for lockstep);
+      // after a long stall at most MAX_TICKS_PER_FRAME are run and the rest is dropped (no spiral of death)
+      simAcc += rdt * speed;
+      let n = 0;
+      while (simAcc >= SIM_TICK && n < MAX_TICKS_PER_FRAME) { aiUpdate(state, 1, SIM_TICK); S.update(state, SIM_TICK); simAcc -= SIM_TICK; n++; }
+      if (n === MAX_TICKS_PER_FRAME) simAcc = 0;
       handleEvents();
       for (const id of [...sel.selected]) if (!state.byId.has(id)) sel.selected.delete(id);
       saveT += rdt;
@@ -743,8 +755,8 @@ function tick(now) {
     hudT -= rdt; miniT -= rdt;
     if (hudT <= 0) {
       hudT = 0.2;
-      const idle = state.ents.filter(e => e.type === 'villager' && e.owner === 0 && !e.task).length;
-      const popBlocked = state.ents.some(e => e.owner === 0 && e.kind === 'b' && e.queue[0] && e.queue[0].blocked);
+      const idle = state.ents.filter(e => e.type === 'villager' && e.owner === ME && !e.task).length;
+      const popBlocked = state.ents.some(e => e.owner === ME && e.kind === 'b' && e.queue[0] && e.queue[0].blocked);
       ui.updateHud(state, { idle, popBlocked });
       buildPanel();
       tut.update();
@@ -760,7 +772,7 @@ function startGame(s) {
   requestPersistence();
   R.rebuildTerrain(state);
   select([]); sel.placing = null; sel.ghost = null; sel.inspect = null;
-  const tc = state.ents.find(e => e.type === 'towncenter' && e.owner === 0) || state.ents.find(e => e.owner === 0);
+  const tc = state.ents.find(e => e.type === 'towncenter' && e.owner === ME) || state.ents.find(e => e.owner === ME);
   cam.z = 1.4;
   if (tc) centerOn(...S.centerOf(tc));
   running = true;
@@ -777,7 +789,7 @@ function startTutorial() {
   try { localStorage.setItem(TUT_KEY, '1'); } catch (e) { /* ignore */ }
   if (state && !state.tutorial) autosave(); // the real game stays in its own slots
   const s = S.newGame(TUTORIAL_SEED, { aiMode: 'friendly', goal: 'conquest' });
-  for (const [k, v] of Object.entries(TUTORIAL_BONUS)) s.players[0].res[k] += v;
+  for (const [k, v] of Object.entries(TUTORIAL_BONUS)) s.players[ME].res[k] += v;
   s.mapName = 'Tutorial';
   s.tutorial = { i: 0 };
   speed = 1;
@@ -886,12 +898,12 @@ function openEconomy() {
   if (!state || ui.overlayOpen()) return;
   running = false;
   tut.flag('economy');
-  const pl = state.players[0], { goods, span } = rates(state, 0);
+  const pl = state.players[ME], { goods, span } = rates(state, ME);
   const g = k => goods[k] || { made: 0, used: 0, net: 0, madeBy: {}, usedBy: {} };
   // what residents ask for (per minute), by need – shows shortages even when the stock is empty
   const want = {};
   for (const h of state.ents) {
-    if (h.type !== 'house' || h.owner !== 0 || !h.done || h.dead) continue;
+    if (h.type !== 'house' || h.owner !== ME || !h.done || h.dead) continue;
     for (const n of HOUSE_TIERS[h.tier || 0].needs) if (CONSUME[n]) want[n] = (want[n] || 0) + (h.residents || 0) * CONSUME[n];
   }
   const NEED = { food: ['🍖', 'Food', ['food']], bread: ['🍞', 'Bread', ['bread']], protein: ['🐟', 'Fish or meat', ['fish', 'meat']], cloth: ['👕', 'Cloth', ['cloth']] };

@@ -6,6 +6,7 @@ import { passable } from './map.js';
 import { get, approach, centerOf, rectOf, distToRect, spawnUnit, nearestDropoff, damage, atPeace, cmdCancelTrain, stepTowards } from './sim.js';
 import { record } from './stats.js';
 import { sendCart, receive } from './economy.js';
+import { hyp } from './det.js';
 
 const alive = (state, id) => { const e = id && state.byId.get(id); return e && !e.dead ? e : null; };
 
@@ -57,14 +58,14 @@ export function doGuard(state, u, t, dt) {
     let best = null, bd = Infinity;
     for (const e of state.ents) {
       if (e.kind !== 'u' || e.dead || e.owner === u.owner) continue;
-      const dp = Math.hypot(e.x - t.x, e.y - t.y);
+      const dp = hyp(e.x - t.x, e.y - t.y);
       if (dp > GUARD.aggro) continue;
-      const d = Math.hypot(e.x - u.x, e.y - u.y);
+      const d = hyp(e.x - u.x, e.y - u.y);
       if (d < bd) { bd = d; best = e; }
     }
     if (best) { u.task = { k: 'attack', id: best.id, resume: t, leash: 1, leashR: GUARD.leash }; u.path = null; return; }
   }
-  if (Math.hypot(u.x - t.x, u.y - t.y) > 0.15) {
+  if (hyp(u.x - t.x, u.y - t.y) > 0.15) {
     const r = approach(state, u, { x: Math.floor(t.x), y: Math.floor(t.y), w: 1, h: 1 }, 0, dt);
     if (r === 'arrived') stepTowards(u, t.x, t.y, dt);
   }
@@ -179,7 +180,7 @@ function nearestStoreAny(state, b) {
   let best = null, bd = Infinity;
   for (const e of state.ents) {
     if (e.kind !== 'b' || e.owner !== b.owner || !e.done || e.dead || e.demolishing || !(e.type === 'storehouse' || e.type === 'towncenter')) continue;
-    const d = Math.hypot(centerOf(e)[0] - cx, centerOf(e)[1] - cy);
+    const d = hyp(centerOf(e)[0] - cx, centerOf(e)[1] - cy);
     if (d < bd) { bd = d; best = e; }
   }
   return best;
@@ -228,7 +229,7 @@ export function castSpells(state, u, dt) {
     for (const e of state.ents) {
       if (e.kind !== 'u' || e.dead || e.owner !== u.owner || e === u) continue;
       const miss = UNITS[e.type].hp - e.hp;
-      if (miss < 1 || Math.hypot(e.x - u.x, e.y - u.y) > def.heal.range) continue;
+      if (miss < 1 || hyp(e.x - u.x, e.y - u.y) > def.heal.range) continue;
       if (miss > most) { most = miss; best = e; }
     }
     if (best) {
@@ -239,11 +240,11 @@ export function castSpells(state, u, dt) {
   }
   if (def.fireball) {
     const f = def.fireball;
-    const foes = state.ents.filter(e => hostile(state, u, e) && Math.hypot(e.x - u.x, e.y - u.y) <= f.range);
+    const foes = state.ents.filter(e => hostile(state, u, e) && hyp(e.x - u.x, e.y - u.y) <= f.range);
     let best = null, bn = 0;
     for (const c of foes) {
-      const n = foes.filter(e => Math.hypot(e.x - c.x, e.y - c.y) <= f.radius).length;
-      if (n > bn || (n === bn && best && Math.hypot(c.x - u.x, c.y - u.y) < Math.hypot(best.x - u.x, best.y - u.y))) { bn = n; best = c; }
+      const n = foes.filter(e => hyp(e.x - c.x, e.y - c.y) <= f.radius).length;
+      if (n > bn || (n === bn && best && hyp(c.x - u.x, c.y - u.y) < hyp(best.x - u.x, best.y - u.y))) { bn = n; best = c; }
     }
     if (best) {
       state.projectiles.push({ fire: true, x: u.x, y: u.y - 0.4, sx: u.x, sy: u.y, tx: best.x, ty: best.y, dmg: f.dmg, r: f.radius, owner: u.owner, src: u.id, life: 3 });
@@ -253,14 +254,14 @@ export function castSpells(state, u, dt) {
   }
 }
 export function updateFireball(state, p, dt) {
-  const dx = p.tx - p.x, dy = p.ty - p.y, d = Math.hypot(dx, dy), s = 7 * dt;
+  const dx = p.tx - p.x, dy = p.ty - p.y, d = hyp(dx, dy), s = 7 * dt;
   p.life -= dt;
   if (d > s) { p.x += dx / d * s; p.y += dy / d * s; return; }
   p.life = 0;
   const src = alive(state, p.src) || { owner: p.owner };
   for (const e of state.ents) {
     if (e.dead || e.owner === p.owner || e.owner === -1) continue;
-    if (e.kind === 'u') { if (Math.hypot(e.x - p.tx, e.y - p.ty) <= p.r && hostile(state, { owner: p.owner, task: src.task }, e)) damage(state, e, p.dmg, src); }
+    if (e.kind === 'u') { if (hyp(e.x - p.tx, e.y - p.ty) <= p.r && hostile(state, { owner: p.owner, task: src.task }, e)) damage(state, e, p.dmg, src); }
     else if (e.owner >= 0 && distToRect(p.tx, p.ty, rectOf(e)) <= p.r && (!atPeace(state) || (src.task && src.task.k === 'attack'))) damage(state, e, p.dmg / 2, src);
   }
   state.fx.push({ k: 'boom', x: p.tx, y: p.ty, r: p.r, t: 0, life: 0.6 });

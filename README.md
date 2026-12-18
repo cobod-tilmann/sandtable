@@ -94,3 +94,13 @@ Serve the folder locally (`python3 -m http.server`) and open `http://localhost:8
 Headless AI-vs-AI smoke test: `node tools/headless.js [seed] [minutes]`. Unit crowding test: `node tools/crowd.js`. Farm/resow test: `node tools/farm.js`. Friendly AI + farm handover test: `node tools/peace.js`. Construction test: `node tools/build.js`. AI repair test: `node tools/airepair.js`. Town economy test: `node tools/town.js`. Production chain test: `node tools/chain.js`. Lumberjack + round-robin test: `node tools/logger.js`. Patrol corridor test: `node tools/patrol.js`. Mine test: `node tools/mine.js`. Fishery/butcher/protein/holes test: `node tools/fish.js`. Roads test: `node tools/roads.js`. Demolish test: `node tools/demolish.js`. Custom maps test: `node tools/mapfile.js`. Special sites test: `node tools/sites.js`. Walls and gates test: `node tools/walls.js`.
 
 **When you deploy changes, bump `CACHE` in `sw.js`** (and `VERSION` in `js/main.js`). Installed copies check for a new version on start and whenever they come back to the foreground, then save and reload by themselves.
+
+## Determinism (multiplayer groundwork, branch `mp-groundwork`)
+
+Lockstep multiplayer needs every device to compute exactly the same game from the same commands.
+- The simulation runs in fixed steps of `SIM_TICK` (1/60 s, config.js), independent of the frame rate.
+- Simulation code uses `js/det.js`: `rand(state)` (seeded, state saved in `state.rng`) instead of `Math.random`, and `hyp()` (sqrt) instead of `Math.hypot`. `hypot`, `sin`, `cos`, `atan2`, `exp` and `pow` give different last bits on JavaScriptCore (iPhone) and V8 (Chrome/Android); `sqrt` and + − × ÷ don't. Rendering and UI may keep using them.
+- Every player action is a command object applied by `js/commands.js` (`apply(state, { t, p, ... })`); the UI calls `issue()` and never changes the game state directly. Commands are checked against their sender (own units/buildings only).
+- Tests: `node tools/lockstep.js [seed] [min] [sites]` (two AI-vs-AI games side by side, full state hash every 30 s, one game saved and loaded halfway), `node tools/lockcmd.js [seed] [min]` (a scripted player acting only through JSON commands, applied with a delay on two games), `tools/enginehash.js` (run with `node` and `bun` and diff the output: V8 vs JavaScriptCore).
+- `index.html?debug` exposes the running game as `window.__st` for browser test scripts.
+

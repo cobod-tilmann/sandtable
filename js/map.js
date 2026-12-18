@@ -1,5 +1,6 @@
 // Map generation and tile helpers.
 import { MAP_W, MAP_H, R, TILE_RES } from './config.js';
+import { hyp } from './det.js';
 
 export function rng(seed) {
   let a = seed >>> 0;
@@ -101,7 +102,7 @@ function tryGenerate(seed) {
   map.tcPos = [p0, { tx: W - 3 - p0.tx, ty: H - 3 - p0.ty }];
   const mirror = (x, y) => [W - 1 - x, H - 1 - y];
   const tcCenters = map.tcPos.map(p => [p.tx + 1.5, p.ty + 1.5]);
-  const distToBase = (x, y) => Math.min(...tcCenters.map(([cx, cy]) => Math.hypot(x + 0.5 - cx, y + 0.5 - cy)));
+  const distToBase = (x, y) => Math.min(...tcCenters.map(([cx, cy]) => hyp(x + 0.5 - cx, y + 0.5 - cy)));
 
   const setRes = (x, y, type) => {
     if (!inBounds(x, y)) return;
@@ -221,7 +222,7 @@ export function findNearestResource(map, x, y, resName, maxDist = 40, exclude) {
     const t = map.res[idx(tx, ty)];
     if (!t || TILE_RES[t].res !== resName) continue;
     if (exclude && exclude(tx, ty)) continue;
-    const d = Math.hypot(tx + 0.5 - x, ty + 0.5 - y);
+    const d = hyp(tx + 0.5 - x, ty + 0.5 - y);
     if (d >= bestD || d > maxDist) continue;
     if (!(passable(map, tx + 1, ty) || passable(map, tx - 1, ty) || passable(map, tx, ty + 1) || passable(map, tx, ty - 1))) continue;
     best = { tx, ty }; bestD = d;

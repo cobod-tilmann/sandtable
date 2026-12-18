@@ -5,6 +5,7 @@ import { passable, passFor, GATE_SHUT } from './map.js';
 import { findPath } from './path.js';
 import { record } from './stats.js';
 import { speedAt, tread } from './roads.js';
+import { hyp, rand } from './det.js';
 
 const N = MAP_W * MAP_H;
 const HOLE_MAX = 60; // unclaimed pockets up to this many tiles inside one player's land are absorbed
@@ -31,7 +32,7 @@ export function computeTerritory(state) {
     const y0 = Math.max(0, Math.floor(cy - r)), y1 = Math.min(MAP_H - 1, Math.floor(cy + r));
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
       const i = y * MAP_W + x;
-      if (t[i] === -1 && Math.hypot(x + 0.5 - cx, y + 0.5 - cy) <= r) t[i] = b.owner;
+      if (t[i] === -1 && hyp(x + 0.5 - cx, y + 0.5 - cy) <= r) t[i] = b.owner;
     }
   }
   // patrol corridors (after buildings: first claim wins)
@@ -47,7 +48,7 @@ export function computeTerritory(state) {
       const px = x + 0.5, py = y + 0.5;
       const k = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / L2));
       const i = y * MAP_W + x;
-      if (t[i] === -1 && Math.hypot(px - (ax + k * dx), py - (ay + k * dy)) <= r) t[i] = c.owner;
+      if (t[i] === -1 && hyp(px - (ax + k * dx), py - (ay + k * dy)) <= r) t[i] = c.owner;
     }
   }
   // absorb small unclaimed pockets completely surrounded by one player's land
@@ -133,7 +134,7 @@ export function chapelNear(state, b) {
   const R = BUILDINGS.chapel ? BUILDINGS.chapel.service : 0;
   if (!R) return false;
   const cx = b.tx + b.size / 2, cy = b.ty + b.size / 2;
-  return state.ents.some(e => e.type === 'chapel' && e.owner === b.owner && e.done && !e.dead && Math.hypot(e.tx + e.size / 2 - cx, e.ty + e.size / 2 - cy) <= R);
+  return state.ents.some(e => e.type === 'chapel' && e.owner === b.owner && e.done && !e.dead && hyp(e.tx + e.size / 2 - cx, e.ty + e.size / 2 - cy) <= R);
 }
 
 export const needStock = (pl, need) => (NEED_GOODS[need] || [need]).reduce((a, k) => a + (pl.res[k] || 0), 0);
@@ -227,7 +228,7 @@ function tickPlayer(state, p, dt) {
 // b.status: 'working' | 'noworker' | 'noinput' | 'full' | 'nostore' | 'nores'
 
 const center = b => [b.tx + b.size / 2, b.ty + b.size / 2];
-const dist = (a, b) => { const [ax, ay] = center(a), [bx, by] = center(b); return Math.hypot(ax - bx, ay - by); };
+const dist = (a, b) => { const [ax, ay] = center(a), [bx, by] = center(b); return hyp(ax - bx, ay - by); };
 const alive = (state, id) => { const e = id && state.byId.get(id); return e && !e.dead ? e : null; };
 
 export const inputsOf = type => Object.keys((BUILDINGS[type] && BUILDINGS[type].prod && BUILDINGS[type].prod.in) || {});
@@ -355,14 +356,14 @@ export function fishInReach(state, b, min = 3) {
   for (let y = Math.max(0, Math.floor(cy - R)); y <= Math.min(MAP_H - 1, Math.floor(cy + R)); y++)
     for (let x = Math.max(0, Math.floor(cx - R)); x <= Math.min(MAP_W - 1, Math.floor(cx + R)); x++) {
       const i = y * MAP_W + x;
-      if (m.terrain[i] === 1 && m.fish[i] >= min && Math.hypot(x + 0.5 - cx, y + 0.5 - cy) <= R) return true;
+      if (m.terrain[i] === 1 && m.fish[i] >= min && hyp(x + 0.5 - cx, y + 0.5 - cy) <= R) return true;
     }
   return false;
 }
 function regrowFish(state) {
   const m = state.map;
   if (!m.fish) return;
-  for (let i = 0; i < m.fish.length; i++) if (m.terrain[i] === 1 && m.fish[i] < FISH_MAX && Math.random() < 1 / 150) m.fish[i]++; // ~1 fish per tile every 2.5 min
+  for (let i = 0; i < m.fish.length; i++) if (m.terrain[i] === 1 && m.fish[i] < FISH_MAX && rand(state) < 1 / 150) m.fish[i]++; // ~1 fish per tile every 2.5 min
 }
 
 // any resource tile of `code` within `radius` of the building centre
@@ -370,7 +371,7 @@ export function resourceInRadius(state, b, code, radius) {
   const [cx, cy] = center(b);
   for (let y = Math.max(0, Math.floor(cy - radius)); y <= Math.min(MAP_H - 1, Math.floor(cy + radius)); y++)
     for (let x = Math.max(0, Math.floor(cx - radius)); x <= Math.min(MAP_W - 1, Math.floor(cx + radius)); x++)
-      if (state.map.res[y * MAP_W + x] === code && Math.hypot(x + 0.5 - cx, y + 0.5 - cy) <= radius) return true;
+      if (state.map.res[y * MAP_W + x] === code && hyp(x + 0.5 - cx, y + 0.5 - cy) <= radius) return true;
   return false;
 }
 
@@ -396,7 +397,7 @@ export function exitRoute(state, b, target) {
     if (!edge || corner || !passFor(m, x, y, b.owner)) continue;
     const { path } = findPath(m, x + 0.5, y + 0.5, goal);
     let t = 0, px = x + 0.5, py = y + 0.5;
-    for (const [qx, qy] of path) { t += Math.hypot(qx - px, qy - py) * (m.road[Math.floor(qy) * MAP_W + Math.floor(qx)] ? 1 : 1 / ROAD.offroad); px = qx; py = qy; }
+    for (const [qx, qy] of path) { t += hyp(qx - px, qy - py) * (m.road[Math.floor(qy) * MAP_W + Math.floor(qx)] ? 1 : 1 / ROAD.offroad); px = qx; py = qy; }
     if (m.road[y * MAP_W + x]) t -= 1.5;            // a cart loads at the road if there is one
     if (!best || t < best.t) best = { t, x: x + 0.5, y: y + 0.5, path };
   }
@@ -505,7 +506,7 @@ export function updateProduction(state, dt) {
         }
         if (state.map.gate[pty * MAP_W + ptx] & GATE_SHUT) break;       // own gate shut: wait
       }
-      const d = Math.hypot(px - c.x, py - c.y), v = CART_SPEED * speedAt(state.map, c.x, c.y);
+      const d = hyp(px - c.x, py - c.y), v = CART_SPEED * speedAt(state.map, c.x, c.y);
       if (d < CORNER && c.path.length > 1) { c.path.shift(); continue; }   // start the turn a bit early: rounded bends
       if (d <= v * budget) { c.x = px; c.y = py; c.path.shift(); budget -= d / v; tread(state, c); }
       else { c.face = px >= c.x ? 1 : -1; c.x += (px - c.x) / d * v * budget; c.y += (py - c.y) / d * v * budget; budget = 0; tread(state, c); }

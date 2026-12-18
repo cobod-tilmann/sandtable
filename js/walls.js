@@ -7,6 +7,7 @@ import { findPath } from './path.js';
 import { computeTerritory } from './economy.js';
 import { get, approach, centerOf, rectOf, distToRect, addBuilding, removeBuilding, pay, canAfford, nearestFreeTile, shoot, atPeace, endJob, units, clearQueues, REPAIR_COST_FACTOR as REPAIR_COST } from './sim.js';
 import { record } from './stats.js';
+import { hyp } from './det.js';
 
 const N = MAP_W * MAP_H;
 const def = b => BUILDINGS[b.type];
@@ -86,7 +87,7 @@ function postSpots(state, group, owner) {
   const score = s => {
     const x = mid[0] + perp[0] * s, y = mid[1] + perp[1] * s;
     let v = inBounds(x, y) && state.territory[idx(x, y)] === owner ? 10 : 0;
-    if (tc) v -= Math.hypot(x + 0.5 - centerOf(tc)[0], y + 0.5 - centerOf(tc)[1]) / 100;
+    if (tc) v -= hyp(x + 0.5 - centerOf(tc)[0], y + 0.5 - centerOf(tc)[1]) / 100;
     return v + (passable(state.map, x, y) ? 1 : 0);
   };
   const s = score(1) >= score(-1) ? 1 : -1;
@@ -148,7 +149,7 @@ export function doPost(state, u, t, dt) {
     let best = null, bd = Infinity;
     for (const e of state.ents) {
       if (!hostile(state, u, e)) continue;
-      const dd = Math.hypot(e.x - u.x, e.y - u.y);
+      const dd = hyp(e.x - u.x, e.y - u.y);
       if (dd <= range && dd < bd) { bd = dd; best = e; }
     }
     t.target = best ? best.id : null;
@@ -162,7 +163,7 @@ export function sallyCheck(state, u, t) {
   let best = null, bd = Infinity;
   for (const e of state.ents) {
     if (!hostile(state, u, e)) continue;
-    const dg = Math.hypot(e.x - t.center[0], e.y - t.center[1]);
+    const dg = hyp(e.x - t.center[0], e.y - t.center[1]);
     if (dg <= GATE.sally && dg < bd) { bd = dg; best = e; }
   }
   if (!best) return false;
@@ -317,7 +318,7 @@ export function nextWallJob(state, u, skip) {
     if (b.kind !== 'b' || b.dead || b.done || b.owner !== u.owner || !def(b).wall || def(b).masonBuilt || b.id === skip) continue;
     if (b.skipT && state.time - b.skipT < 10) continue;
     if (state.ents.some(o => o !== u && o.kind === 'u' && !o.dead && o.task && o.task.k === 'build' && o.task.id === b.id)) continue;
-    const d = Math.hypot(b.tx + 0.5 - u.x, b.ty + 0.5 - u.y);
+    const d = hyp(b.tx + 0.5 - u.x, b.ty + 0.5 - u.y);
     if (d < bd) { bd = d; best = b; }
   }
   return best;
@@ -342,7 +343,7 @@ export function doMasonJob(state, u, t, yard, dt) {
     for (const b of state.ents) {
       if (b.owner !== u.owner || taken.has(b.id) || !masonNeeds(b) || (b.skipT && state.time - b.skipT < 10)) continue;
       // repairs only if the stone is there
-      const d = Math.hypot(b.tx + 0.5 - u.x, b.ty + 0.5 - u.y);
+      const d = hyp(b.tx + 0.5 - u.x, b.ty + 0.5 - u.y);
       if (d < bd) { bd = d; job = b; }
     }
     if (job) { t.job = job.id; u.path = null; }

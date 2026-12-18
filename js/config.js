@@ -161,6 +161,11 @@ export const DIFFICULTY = {
 };
 export const DIFFICULTY_IDS = ['easy', 'normal', 'hard'];
 
+// Fixed simulation step (s). The game loop always advances the simulation in steps of exactly this size,
+// so the result does not depend on the frame rate (needed for lockstep multiplayer: every device must
+// step identically). 1/60 matches what a 60 Hz phone did before, so behaviour is unchanged.
+export const SIM_TICK = 1 / 60;
+
 export const PLAYER_COLORS = ['#2f6fdf', '#d6402f'];
 PLAYER_COLORS[-1] = '#9a8f7a';      // unclaimed buildings (custom maps)
 PLAYER_COLORS[-2] = '#5d6168';      // neutral castle guards
