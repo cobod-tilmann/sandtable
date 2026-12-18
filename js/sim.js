@@ -1,6 +1,6 @@
 // Game simulation: state, entities, commands and the per-frame update.
 // No DOM access here, so it can also run headless (node) for testing.
-import { CLAIM, ROAD, DEMOLISH, PATROL, JOBS, HUT_BUFFER, IN_CAP, GOALS, MAP_W, MAP_H, UNITS, BUILDINGS, TILE_RES, R, CARRY, FARM_RATE, START_RES, POP_MAX, INTERACT, HELP_RADIUS, RES_TYPES, NEUTRAL, FANTASY_MAX, GATE, GUARD } from './config.js';
+import { CLAIM, ROAD, DEMOLISH, PATROL, JOBS, HUT_BUFFER, IN_CAP, GOALS, MAP_W, MAP_H, UNITS, BUILDINGS, TILE_RES, R, CARRY, FARM_RATE, START_RES, POP_MAX, INTERACT, HELP_RADIUS, RES_TYPES, NEUTRAL, FANTASY_MAX, GATE, GUARD, DIFFICULTY } from './config.js';
 import { generateMap, passable, passFor, ownGate, GATE_SHUT, ensureWallLayers, idx, inBounds, basePos, findNearestResource } from './map.js';
 import { initSite, guardsOf, doGuard, doTradeJob, updateSites, castSpells, updateFireball, onSiteFlip, lootGood } from './sites.js';
 import { updateWalls, doPost, doMasonJob, gateGroup, breachTarget, isPostedAt, stepOff, nextWallJob, refreshGate } from './walls.js';
@@ -16,8 +16,10 @@ const SAVE_VERSION = 2;
 
 // aiMode: 'aggressive' = AI attacks on its own; 'friendly' = nobody auto-attacks until the player hurts the AI.
 // goal: 'conquest' | 'res100' | 'res200' (see GOALS in config)
+// difficulty: 'easy' | 'normal' | 'hard' (see DIFFICULTY in config; only changes the computer opponent)
 // mapData: a custom map from the map builder (see mapfile.js) instead of a generated one
-export function newGame(seed = (Math.random() * 1e9) | 0, { aiMode = 'aggressive', goal = 'conquest', mapData = null } = {}) {
+export function newGame(seed = (Math.random() * 1e9) | 0, { aiMode = 'aggressive', goal = 'conquest', difficulty = 'normal', mapData = null } = {}) {
+  if (!DIFFICULTY[difficulty]) difficulty = 'normal';
   const map = mapData ? toGameMap(mapData) : generateMap(seed);
   if (mapData) seed = mapData.seed ?? null;
   const state = {
@@ -28,7 +30,7 @@ export function newGame(seed = (Math.random() * 1e9) | 0, { aiMode = 'aggressive
     visible: new Uint8Array(MAP_W * MAP_H),
     fogT: 0, checkT: 0,
     winner: -1,
-    aiMode, provoked: false, goal,
+    aiMode, provoked: false, goal, difficulty,
     territoryDirty: true, carts: [], corridors: {}, fx: [],
     events: [], dirtyTiles: [],
     ai: null,
@@ -41,6 +43,7 @@ export function newGame(seed = (Math.random() * 1e9) | 0, { aiMode = 'aggressive
     for (let k = 0; k < 3; k++) spawnUnit(state, 'villager', p, sx + (k - 1) * 0.0, sy + (k - 1) * 1.0);
     tc.rally = null;
   }
+  for (const [k, v] of Object.entries(DIFFICULTY[difficulty].bonus)) state.players[1].res[k] += v;
   // buildings placed in the map builder (unclaimed ones belong to nobody until claimed)
   for (const b of (mapData && mapData.buildings) || []) { const e = addBuilding(state, b.type, b.owner, b.tx, b.ty, true); if (BUILDINGS[b.type].special) initSite(state, e, b.opts || {}); }
   recountPop(state);
@@ -78,6 +81,7 @@ export function deserialize(json) {
   d.explored = Uint8Array.from(d.explored);
   d.visible = new Uint8Array(n);
   d.byId = new Map();
+  if (!DIFFICULTY[d.difficulty]) d.difficulty = 'normal';   // saves from before v0.5.3
   d.events = []; d.dirtyTiles = []; d.projectiles = d.projectiles || []; d.carts = d.carts || []; d.fx = d.fx || [];
   for (const p of d.players) for (const g of ['wheat', 'flour', 'bread', 'iron', 'tools', 'wool', 'cloth', 'sheep', 'meat', 'fish']) p.res[g] = p.res[g] || 0;
   for (const e of d.ents) {
@@ -1031,9 +1035,16 @@ export function nearestDropoff(state, u, res) {
 
 export function deposit(state, u, b) {
   if (u.carry.n > 0 && u.carry.res) {
-    if (!(u.task && u.task.k === 'loot')) record(state, u.owner, 'made', u.carry.res, u.carry.n, u.task && u.task.k === 'farm' ? 'Farms' : 'Villagers');
-    if (b) receive(state, b, u.carry.res, u.carry.n);
-    else state.players[u.owner].res[u.carry.res] += u.carry.n;
+    // difficulty: the computer opponent's villagers bring in more or less (whole units; the rest is kept for later)
+    let n = u.carry.n;
+    const pl = state.players[u.owner];
+    if (pl.isAI && !(u.task && u.task.k === 'loot')) {
+      const mul = (DIFFICULTY[state.difficulty] || DIFFICULTY.normal).gather;
+      if (mul !== 1) { const x = n * mul + (pl.gAcc || 0); n = Math.floor(x); pl.gAcc = x - n; }
+    }
+    if (!(u.task && u.task.k === 'loot')) record(state, u.owner, 'made', u.carry.res, n, u.task && u.task.k === 'farm' ? 'Farms' : 'Villagers');
+    if (b) receive(state, b, u.carry.res, n);
+    else pl.res[u.carry.res] += n;
   }
   u.carry.n = 0; u.acc = 0;
 }

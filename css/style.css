@@ -224,3 +224,8 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 .fm-sp { padding: 2px 8px !important; font-size: 11px !important; border-radius: 8px; border: 1px solid var(--line); background: rgba(255,255,255,0.06); color: var(--muted); }
 .fm-sp.on { background: rgba(231, 201, 143, 0.25); color: var(--text); }
 .fm-edge { stroke: rgba(231, 201, 143, 0.28); }
+/* v0.5.3: problem report */
+.card .report-in { width: 100%; box-sizing: border-box; font: inherit; font-size: 16px; padding: 10px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.2); background: rgba(0,0,0,0.35); color: inherit; resize: vertical; margin-bottom: 8px; }
+.card .report-details { text-align: left; margin: 6px 0; font-size: 13px; color: var(--muted); }
+.card .report-details summary { cursor: pointer; padding: 4px 0; }
+.card .report-pre { color: #d9d2c3; max-height: 30vh; overflow: auto; }

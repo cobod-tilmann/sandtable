@@ -149,6 +149,18 @@ export const GOALS = [
   { id: 'res200', label: '🏘️ 200 residents', sub: 'A bigger city: 200 residents', residents: 200 },
 ];
 
+// Enemy difficulty (New game; switchable in the menu). Everything here only changes the computer opponent:
+// gather: multiplier on what its villagers and farmers drop off; bonus: extra starting resources;
+// think: seconds between AI decisions; vills / army: max villagers / soldiers;
+// firstAttack, waveGap: seconds (aggressive mode); wave, waveGrow: soldiers in the first wave / more per wave;
+// peaceRatio: friendly mode, army at most this × the player's.
+export const DIFFICULTY = {
+  easy:   { label: '🙂 Easy',   sub: 'Slower enemy, smaller armies',   gather: 0.75, bonus: {},                                       think: 2,   vills: 18, army: 16, firstAttack: 600, waveGap: 210, wave: 3, waveGrow: 1, peaceRatio: 1.0 },
+  normal: { label: '😐 Normal', sub: 'A fair fight',                    gather: 1,    bonus: {},                                       think: 1,   vills: 28, army: 30, firstAttack: 420, waveGap: 150, wave: 4, waveGrow: 2, peaceRatio: 1.25 },
+  hard:   { label: '😠 Hard',   sub: 'Faster economy, earlier attacks', gather: 1.3,  bonus: { food: 100, wood: 100, gold: 50, stone: 50 }, think: 0.7, vills: 34, army: 40, firstAttack: 330, waveGap: 120, wave: 5, waveGrow: 3, peaceRatio: 1.5 },
+};
+export const DIFFICULTY_IDS = ['easy', 'normal', 'hard'];
+
 export const PLAYER_COLORS = ['#2f6fdf', '#d6402f'];
 PLAYER_COLORS[-1] = '#9a8f7a';      // unclaimed buildings (custom maps)
 PLAYER_COLORS[-2] = '#5d6168';      // neutral castle guards

@@ -1,5 +1,5 @@
 // Entry point: game loop, camera, selection & command handling, save/load, menus.
-import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, BUILD_MENU, TILE_RES, PLAYER_COLORS, HOUSE_TIERS, GOALS, RES_ICON, JOBS, BUILD_GROUPS, CONSUME, TRADE, GATE, FANTASY_MAX, WALL_UPGRADE, CLAIM } from './config.js';
+import { TILE, MAP_W, MAP_H, UNITS, BUILDINGS, BUILD_MENU, TILE_RES, PLAYER_COLORS, HOUSE_TIERS, GOALS, RES_ICON, JOBS, BUILD_GROUPS, CONSUME, TRADE, GATE, FANTASY_MAX, WALL_UPGRADE, CLAIM, DIFFICULTY, DIFFICULTY_IDS } from './config.js';
 import { cmdTradeOrder, tradePrice, tradeCost, portStatus, traders, guardsOf, stockLeft } from './sites.js';
 import { planWall, buildWall, WALL_WHY, cmdMakeGate, cmdUpgradeWall, cmdCancelUpgrade, cmdPost, gateGroup, postedTo, setGateMode, yardStatus, masonWork, isGate, isWall } from './walls.js';
 import { houseInfo, inputsOf, outputOf, supplierCandidates, linkedSuppliers, toggleRoute, routesOf, corridorsOf, depositsInRadius, setDig, DIG_GOOD } from './economy.js';
@@ -15,7 +15,7 @@ import { rates } from './stats.js';
 import * as MF from './mapfile.js';
 import { renderFlowMap } from './flowmap.js';
 
-const VERSION = 'v0.5.2';
+const VERSION = 'v0.5.3';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const TUT_SAVE_KEY = 'sandtable.tutorial.save'; // the tutorial game has its own slot and never replaces a real save
@@ -698,17 +698,21 @@ function frame(now) {
   catch (e) { reportError(e); }
   requestAnimationFrame(frame);
 }
+const recentErrors = [];   // last few errors, added to problem reports
 function reportError(e) {
   console.error(e);
   const msg = `${e && e.message || e}\n${(e && e.stack || '').split('\n').slice(0, 4).join('\n')}`;
   if (lastError === msg) return;
   lastError = msg;
+  recentErrors.push(`[${state ? Math.floor(state.time) : 0}s] ${msg}`); if (recentErrors.length > 3) recentErrors.shift();
   running = false;
   const o = ui.showOverlay(`<h2>Something went wrong</h2>
     <p class="ver">The game is paused. Please send a screenshot of this to fix it.</p>
     <pre class="err">${VERSION} · game time ${state ? Math.floor(state.time) : 0}s\n${msg.replace(/</g, '&lt;')}</pre>
     <button data-a="resume" class="primary">Try to continue</button>
+    <button data-a="report">🐞 Report this problem</button>
     <button data-a="menu" class="small">Menu</button>`);
+  o.querySelector('[data-a=report]').addEventListener('click', () => openReport());
   o.querySelector('[data-a=resume]').addEventListener('click', () => { ui.hideOverlay(); running = true; last = performance.now(); });
   o.querySelector('[data-a=menu]').addEventListener('click', () => openMenu());
 }
@@ -871,6 +875,8 @@ const HELP = `
 <li>💤 jumps to idle villagers, ⚔️ selects your army, 🏰 your Town Center.</li>
 <li>Each field holds one farmer; extra villagers sent to a field take the nearest free one.</li>
 <li>Enemy ☮️ Friendly: nobody attacks automatically until you hurt the enemy, and its army stays at most 25% bigger than yours (minimum 3). ⚔️ Aggressive: the enemy attacks after a few minutes. Switch any time in the menu. Destroy its Town Center and villagers to win.</li>
+<li><b>Difficulty</b> (New game, or the menu): 🙂 Easy – the enemy gathers slower, keeps a smaller army and attacks later (from ~10 min); 😐 Normal; 😠 Hard – it gathers faster, starts with extra resources and attacks from ~5½ min with bigger waves. In Friendly mode it changes how much bigger its army may get than yours (Easy: same size, Hard: +50%).</li>
+<li>Something wrong? ☰ → ❓ Help → 🐞 <b>Report a problem</b>: describe it and send it – the game adds version, device and game details, and your save.</li>
 </ul>`;
 
 // ---- economy overview: tap the resource bar ----
@@ -930,6 +936,7 @@ function openMenu() {
     <button data-a="new">New game</button>
     ${hasGame ? `<button data-a="speed">Speed: ${speed}×</button>` : ''}
     ${hasGame && state.winner < 0 ? `<button data-a="aimode">Enemy: ${state.aiMode === 'friendly' ? (state.provoked ? '☮️ Friendly (provoked – fighting back)' : '☮️ Friendly') : '⚔️ Aggressive'}</button>` : ''}
+    ${hasGame && state.winner < 0 && !state.tutorial ? `<button data-a="difficulty">Difficulty: ${(DIFFICULTY[state.difficulty] || DIFFICULTY.normal).label}</button>` : ''}
     <button data-a="helpmenu">❓ Help</button>
     <button data-a="builder">🗺️ Map builder</button>
     <div class="row">
@@ -952,6 +959,13 @@ function menuAction(a) {
     saveModePref(state.aiMode);
     openMenu();
   }
+  else if (a === 'difficulty') {
+    const i = DIFFICULTY_IDS.indexOf(state.difficulty);
+    state.difficulty = DIFFICULTY_IDS[(i + 1) % DIFFICULTY_IDS.length];
+    saveDiffPref(state.difficulty);
+    openMenu();
+  }
+  else if (a === 'report') openReport();
   else if (a === 'tutorial') startTutorial();
   else if (a === 'tutresume') resumeTutorial();
   else if (a === 'helpmenu') openHelp();
@@ -975,8 +989,66 @@ function openHelp() {
     <button data-a="tutorial" class="${canResume ? '' : 'primary'}">🎓 ${canResume || inTut ? 'Restart' : 'Start'} tutorial<br><small>A guided practice game – your saved game stays as it is</small></button>
     <button data-a="flowmap">🔗 Production map<br><small>How buildings, goods, houses and units connect</small></button>
     <button data-a="help">📖 How to play</button>
+    <button data-a="report">🐞 Report a problem<br><small>Describe what happened – the game adds the details</small></button>
     <button data-a="back" class="small">Back</button>`);
   o.querySelectorAll('button').forEach(b => b.addEventListener('click', () => b.dataset.a === 'back' ? openMenu() : menuAction(b.dataset.a)));
+}
+// ---- Report a problem: the player describes it, the game adds version, device, game and town details ----
+const mmss = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+function reportText(what) {
+  const L = [];
+  L.push('Sandtable problem report', '', 'What happened:', what.trim() || '(not described)', '', '---');
+  const standalone = navigator.standalone || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+  L.push(`${VERSION} · ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC`);
+  L.push(`Device: ${navigator.userAgent}`);
+  L.push(`Screen ${innerWidth}×${innerHeight} @${devicePixelRatio}x${standalone ? ' · home screen app' : ' · browser'}`);
+  if (state) {
+    const map = state.mapName && !String(state.mapName).startsWith('Seed ') || state.seed == null ? `map "${state.mapName || 'Custom map'}"${state.seed != null ? ` (seed ${state.seed})` : ''}` : `seed ${state.seed}`;
+    L.push(`Game: ${map} · enemy ${state.aiMode}${state.provoked ? ' (provoked)' : ''} · ${state.difficulty || 'normal'} · goal ${state.goal} · time ${mmss(state.time)} · speed ${speed}×${state.winner >= 0 ? ` · over, winner ${state.winner}` : ''}`);
+    if (state.tutorial) L.push(`Tutorial: step ${state.tutorial.i + 1}${state.tutorial.done ? ' (done)' : ''}`);
+    for (const p of [0, 1]) {
+      const pl = state.players[p], mine = state.ents.filter(e => e.owner === p && !e.dead);
+      const n = f => mine.filter(f).length;
+      const res = ['food', 'wood', 'gold', 'stone'].map(k => `${k} ${Math.floor(pl.res[k] || 0)}`).join(', ');
+      L.push(`${p ? 'Enemy' : 'You'}: villagers ${n(e => e.type === 'villager')}, soldiers ${n(e => e.kind === 'u' && UNITS[e.type].military)}, buildings ${n(e => e.kind === 'b' && !BUILDINGS[e.type].wall)}, residents ${pl.residents || 0}, pop ${pl.pop}/${pl.popCap} · ${res}`);
+    }
+    const selTypes = [...sel.selected].map(id => state.byId.get(id)).filter(Boolean).map(e => e.type);
+    if (selTypes.length) L.push(`Selected: ${[...new Set(selTypes)].map(t => `${selTypes.filter(x => x === t).length}× ${t}`).join(', ')}`);
+  } else L.push('Game: none running');
+  if (recentErrors.length) L.push('', 'Errors:', ...recentErrors);
+  return L.join('\n');
+}
+function openReport() {
+  running = false;
+  const o = ui.showOverlay(`<h2>Report a problem</h2>
+    <div class="ver">Write what you did and what went wrong. Version, device and game details are added for you.</div>
+    <textarea id="report-what" class="report-in" rows="5" placeholder="e.g. I sent 3 villagers to the mill, but only one started working"></textarea>
+    <button data-a="share" class="primary">📤 Send report${state ? ' + save' : ''}</button>
+    <button data-a="copy">📋 Copy report</button>
+    <details class="report-details"><summary>What gets sent</summary><pre class="err report-pre"></pre></details>
+    <button data-a="back" class="small">Back</button>`);
+  const ta = o.querySelector('#report-what'), pre = o.querySelector('.report-pre');
+  const refresh = () => { pre.textContent = reportText(ta.value); };
+  ta.addEventListener('input', refresh); refresh();
+  o.querySelector('[data-a=share]').addEventListener('click', async () => {
+    const text = reportText(ta.value);
+    const files = state ? [new File([S.serialize(state)], `sandtable-report-${new Date().toISOString().slice(0, 10)}.json`, { type: 'application/json' })] : [];
+    try {
+      if (files.length && navigator.canShare && navigator.canShare({ files, text })) { await navigator.share({ files, text, title: 'Sandtable problem report' }); return; }
+      if (navigator.share) { await navigator.share({ text, title: 'Sandtable problem report' }); return; }
+    } catch (e) { if (e.name === 'AbortError') return; }
+    copyText(text);
+  });
+  o.querySelector('[data-a=copy]').addEventListener('click', () => copyText(reportText(ta.value)));
+  o.querySelector('[data-a=back]').addEventListener('click', () => openHelp());
+}
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); ui.toast('📋 Report copied – paste it in a message'); return; } catch (e) { /* fall back */ }
+  const t = document.createElement('textarea'); t.value = text; t.style.position = 'fixed'; t.style.opacity = '0';
+  document.body.appendChild(t); t.select();
+  let ok = false; try { ok = document.execCommand('copy'); } catch (e) { /* ignore */ }
+  t.remove();
+  ui.toast(ok ? '📋 Report copied – paste it in a message' : '⚠️ Could not copy – open "What gets sent" and copy it by hand');
 }
 function openFlowMap() {
   running = false;
@@ -990,9 +1062,12 @@ const MODE_KEY = 'sandtable.aiMode';
 const modePref = () => { try { return localStorage.getItem(MODE_KEY) || 'aggressive'; } catch (e) { return 'aggressive'; } };
 const saveModePref = m => { try { localStorage.setItem(MODE_KEY, m); } catch (e) { /* ignore */ } };
 const GOAL_KEY = 'sandtable.goal';
+const DIFF_KEY = 'sandtable.difficulty';
+const diffPref = () => { try { const d = localStorage.getItem(DIFF_KEY); return DIFFICULTY[d] ? d : 'normal'; } catch (e) { return 'normal'; } };
+const saveDiffPref = d => { try { localStorage.setItem(DIFF_KEY, d); } catch (e) { /* ignore */ } };
 function chooseMode(preMap = null) {
   let seedText = '', mapData = preMap;
-  let mode = modePref();
+  let mode = modePref(), difficulty = diffPref();
   let goal = (() => { try { return localStorage.getItem(GOAL_KEY) || 'conquest'; } catch (e) { return 'conquest'; } })();
   const render = () => {
     const o = ui.showOverlay(`<h2>New game</h2>
@@ -1001,6 +1076,8 @@ function chooseMode(preMap = null) {
         <button data-m="friendly" class="${mode === 'friendly' ? 'primary' : ''}">☮️ Friendly<br><small>Leaves you alone until you attack</small></button>
         <button data-m="aggressive" class="${mode === 'aggressive' ? 'primary' : ''}">⚔️ Aggressive<br><small>Attacks after a few minutes</small></button>
       </div>
+      <div class="opt-label">Difficulty</div>
+      <div class="row">${DIFFICULTY_IDS.map(id => `<button data-d="${id}" class="${difficulty === id ? 'primary' : ''}">${DIFFICULTY[id].label}<br><small>${DIFFICULTY[id].sub}</small></button>`).join('')}</div>
       <div class="opt-label">Goal</div>
       ${GOALS.map(g => `<button data-g="${g.id}" class="${goal === g.id ? 'primary' : ''}">${g.label}<br><small>${g.sub}</small></button>`).join('')}
       <div class="opt-label">Map</div>
@@ -1021,11 +1098,12 @@ function chooseMode(preMap = null) {
       }
       if (b.dataset.m) { mode = b.dataset.m; return render(); }
       if (b.dataset.g) { goal = b.dataset.g; return render(); }
+      if (b.dataset.d) { difficulty = b.dataset.d; return render(); }
       if (b.dataset.a === 'back') return openMenu();
-      saveModePref(mode);
+      saveModePref(mode); saveDiffPref(difficulty);
       try { localStorage.setItem(GOAL_KEY, goal); } catch (e) { /* ignore */ }
       if (mapData) { const p = MF.problems(mapData); if (p.length) return ui.toast('⚠️ ' + p[0]); }
-      startGame(mapData ? S.newGame(undefined, { aiMode: mode, goal, mapData }) : S.newGame(parseSeed(seedText), { aiMode: mode, goal }));
+      startGame(mapData ? S.newGame(undefined, { aiMode: mode, goal, difficulty, mapData }) : S.newGame(parseSeed(seedText), { aiMode: mode, goal, difficulty }));
     }));
   };
   render();

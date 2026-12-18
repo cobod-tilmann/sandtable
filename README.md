@@ -34,6 +34,8 @@ Code: `js/tutorial.js` (steps in `STEPS`).
 - Farms: the farmer resows an empty field for 60 wood. Each farm has an auto-resow toggle that applies to all farms touching it; new farms next to a field copy its setting
 - One farmer per field; extra villagers sent to a field take the nearest free one
 - Enemy behaviour (chosen at New game, switchable in the menu): ☮️ Friendly = nobody attacks automatically until you damage the enemy, and its army stays within 25% of yours (min 3); ⚔️ Aggressive = attack waves from ~7 min
+- Difficulty (New game, switchable in the menu): 🙂 Easy / 😐 Normal / 😠 Hard – only changes the computer opponent: how fast its villagers gather (0.75× / 1× / 1.3×), extra start resources on Hard, how often it thinks, villager and army caps, first attack (~10 / 7 / 5½ min) and wave size and gap, and in Friendly mode how much bigger its army may get than yours. All numbers in `DIFFICULTY` (config.js). Test: `node tools/difficulty.js [minutes] [seeds…]`
+- Report a problem: ☰ → ❓ Help → 🐞 Report a problem (also on the error screen). The player writes what happened; the report adds version, device, map/seed, mode, difficulty, game time, both sides' counts and the last errors. 📤 Send uses the share sheet with the save file attached (fallback: copy to clipboard)
 - Deselect: ✕ in the bottom panel
 
 ## Town economy (v0.2)

@@ -405,6 +405,9 @@ export function exitRoute(state, b, target) {
   return { x: fx, y: fy + b.size / 2 - 0.2, path: findPath(m, fx, fy, goal).path };
 }
 
+// the building's cart is still on the road (it is in state.carts until it is back home)
+export const cartOut = (state, b) => !!b.cart && state.carts.some(c => c.id === b.cart && !c.done);
+
 export const CORNER = 0.3; // tiles: how early movers turn towards the next waypoint
 
 export function sendCart(state, b, kind, target, good, n) {
@@ -427,7 +430,8 @@ export function updateProduction(state, dt) {
     if (BUILDINGS[b.type].gather) digCode(state, b);
     const good = outputOf(b);
     // --- cart: deliver output, or fetch a missing input from the storehouse ---
-    if (!alive(state, b.cart)) {
+    // carts live in state.carts, not in the entity index: one cart per building on the road at a time
+    if (!cartOut(state, b)) {
       b.cart = null;
       // the cart leaves with a full load, or with what there is when the building can't make more
       const batch = prod.batch || PROD_BUFFER;

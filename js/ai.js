@@ -1,5 +1,5 @@
 // Simple scripted computer opponent. Uses the same commands as the player.
-import { UNITS, BUILDINGS, POP_MAX, CLAIM, FANTASY_MAX, GATE, GUARD, MAP_W, MAP_H } from './config.js';
+import { UNITS, BUILDINGS, POP_MAX, CLAIM, FANTASY_MAX, GATE, GUARD, MAP_W, MAP_H, DIFFICULTY } from './config.js';
 import { basePos, findNearestResource } from './map.js';
 import { aiPave } from './roads.js';
 import { cmdDemolish, activeWorkers, workerSlots, cmdWork, cmdSetCrop, atPeace, cmdRepair, cmdTrain, cmdPlaceBuilding, cmdGather, cmdFarm, cmdMove, canPlace, canAfford, centerOf, distToRect, rectOf, fantasyCount } from './sim.js';
@@ -7,7 +7,8 @@ import { guardsOf, cmdTradeOrder } from './sites.js';
 import { planWall, buildWall, wallProblem, cmdMakeGate, cmdPost, gateGroup, postedTo, cmdUpgradeWall, isGate } from './walls.js';
 
 const SHARE = { food: 0.5, wood: 0.32, gold: 0.18 };
-const ARMY_MAX = 30;
+// difficulty settings of this game (army and villager caps, attack timing, ...)
+export const diff = state => DIFFICULTY[state.difficulty] || DIFFICULTY.normal;
 // AI repairs:
 // - No enemy units near the building for REPAIR_CALM_TIME seconds -> always repair.
 // - Enemies nearby -> repair anyway only if a roll (REPAIR_CHANCE) says so. The roll is made once when
@@ -18,18 +19,18 @@ const THREAT_RADIUS = 8;             // tiles around the building centre
 const MAX_REPAIRS = 2;          // buildings repaired at the same time
 // Friendly mode, before the player attacks: the AI keeps its army at most this much
 // bigger than the player's (military units, queued ones included), with a small minimum for defence.
-const PEACE_ARMY_RATIO = 1.25;
 const PEACE_ARMY_MIN = 3;
 
 export function armyCap(state, p) {
-  if (!atPeace(state)) return ARMY_MAX;
+  const d = diff(state);
+  if (!atPeace(state)) return d.army;
   let theirs = 0;
   for (const e of state.ents) {
     if (e.owner === p || e.owner < 0 || e.dead) continue;
     if (e.kind === 'u' && UNITS[e.type].military) theirs++;
     else if (e.kind === 'b') theirs += e.queue.filter(q => UNITS[q.type].military).length;
   }
-  return Math.min(ARMY_MAX, Math.max(PEACE_ARMY_MIN, Math.ceil(theirs * PEACE_ARMY_RATIO)) + 2 * castleGuardsNear(state, p));
+  return Math.min(d.army, Math.max(PEACE_ARMY_MIN, Math.ceil(theirs * d.peaceRatio)) + 2 * castleGuardsNear(state, p));
 }
 
 // guards of unclaimed castles near this side's Town Center (the AI raises extra troops to clear them)
@@ -41,12 +42,13 @@ function castleGuardsNear(state, p) {
 }
 
 export function aiUpdate(state, p, dt) {
-  const ai = state.ai || (state.ai = { t: 0, nextAttack: 420, wave: 4, attacking: false, mil: 0 });
+  const d = diff(state);
+  const ai = state.ai || (state.ai = { t: 0, nextAttack: d.firstAttack, wave: d.wave, attacking: false, mil: 0 });
   ai.t -= dt;
   if (ai.t > 0 || state.winner >= 0) return;
-  ai.t = 1;
+  ai.t = d.think;
   think(state, p, ai);
-  ai.paveT = (ai.paveT || 0) + 1;
+  ai.paveT = (ai.paveT || 0) + d.think;
   if (ai.paveT >= 10) { ai.paveT = 0; aiPave(state, p); }
 }
 
@@ -112,7 +114,7 @@ function think(state, p, ai) {
   walls(state, p, ai, base, bs, army, vills, res);
 
   // --- villagers ---
-  if (tc && tc.queue.length === 0 && vills.length < 28 && me.pop < me.popCap) cmdTrain(state, tc.id, 'villager');
+  if (tc && tc.queue.length === 0 && vills.length < diff(state).vills && me.pop < me.popCap) cmdTrain(state, tc.id, 'villager');
 
   // --- buildings ---
   const building = bs.filter(b => !b.done);
@@ -221,8 +223,8 @@ function think(state, p, ai) {
     if (target) {
       const [x, y] = centerOf(target);
       cmdMove(state, army.map(a => a.id), x, y, true);
-      ai.nextAttack = state.time + 150;
-      ai.wave += 2;
+      ai.nextAttack = state.time + diff(state).waveGap;
+      ai.wave += diff(state).waveGrow;
     }
   } else if (army.length) {
     // keep attacking units moving once a wave is out
