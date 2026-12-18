@@ -9,11 +9,12 @@ import { aiUpdate } from './ai.js';
 import { createRenderer, towersInReach } from './render.js';
 import { attachInput } from './input.js';
 import { planRoad, buildRoad, removeRoad, roadCost, roadProblem, pendingRoad, cancelRoadJob } from './roads.js';
-import { initUI, costText } from './ui.js';
+import { initUI, costText, coinHtml } from './ui.js';
+import { createTutorial, TUTORIAL_BONUS, TUTORIAL_SEED } from './tutorial.js';
 import { rates } from './stats.js';
 import * as MF from './mapfile.js';
 
-const VERSION = 'v0.4.1';
+const VERSION = 'v0.5.0';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const ICON = { mage: '🧝', wizard: '🧙', tradeport: '⚓', castle: '🏚️', magicschool: '🔮', masonyard: '🏗️', palisade: '🪵', stonewall: '🧱', gate: '🚪', stonegate: '🚪', watchman: '💂', villager: '👷', swordsman: '🗡️', archer: '🏹', manatarms: '🛡️', crossbow: '🎯', towncenter: '🏰', house: '🏠', farm: '🌾', storehouse: '📦', barracks: '⚔️', tower: '🗼', mill: '🌀', bakery: '🥖', toolmaker: '⚒️', ironmine: '⛏️', lumberjack: '🪓', marker: '🚩', fishery: '🎣', butcher: '🔪', sheepfarm: '🐑', weaver: '🧵', chapel: '⛪' };
@@ -61,6 +62,7 @@ const toWorld = (sx, sy) => [(cam.x + sx / cam.z) / TILE, (cam.y + sy / cam.z) /
 // ---------- selection helpers ----------
 const selEnts = () => [...sel.selected].map(id => state.byId.get(id)).filter(Boolean);
 const ownUnits = () => selEnts().filter(e => e.kind === 'u' && e.owner === 0);
+const tut = createTutorial({ getState: () => state, sel, cam, centerOn: (x, y) => { cam.vx = cam.vy = 0; centerOn(x, y); }, selEnts: () => selEnts(), overlayOpen: () => ui.overlayOpen(), coinHtml, openMenu: () => openMenu(), size: () => R.size });
 function select(ids) { sel.selected = new Set(ids); sel.mode = null; sel.buildGroup = null; }
 function deselect() { select([]); sel.inspect = null; }
 
@@ -739,7 +741,9 @@ function tick(now) {
       const popBlocked = state.ents.some(e => e.owner === 0 && e.kind === 'b' && e.queue[0] && e.queue[0].blocked);
       ui.updateHud(state, { idle, popBlocked });
       buildPanel();
+      tut.update();
     }
+    tut.frame();
     if (miniT <= 0) { miniT = 0.3; R.drawMinimap(state, cam, alert && alert.until > now ? alert : null); }
   }
 }
@@ -756,7 +760,21 @@ function startGame(s) {
   running = true;
   ui.hideOverlay();
   ui.forcePanel();
+  tut.resume();
   autosave();
+}
+
+// the guided first game: fixed map, friendly enemy, a few extra resources
+const TUT_KEY = 'sandtable.tutorialSeen';
+const tutorialSeen = () => { try { return !!localStorage.getItem(TUT_KEY); } catch (e) { return true; } };
+function startTutorial() {
+  try { localStorage.setItem(TUT_KEY, '1'); } catch (e) { /* ignore */ }
+  const s = S.newGame(TUTORIAL_SEED, { aiMode: 'friendly', goal: 'conquest' });
+  for (const [k, v] of Object.entries(TUTORIAL_BONUS)) s.players[0].res[k] += v;
+  s.mapName = 'Tutorial';
+  s.tutorial = { i: 0 };
+  speed = 1;
+  startGame(s);
 }
 
 // Autosaves rotate through 3 slots; loading picks the newest one that still parses,
@@ -840,6 +858,7 @@ const fmt = v => (Math.abs(v) >= 10 ? Math.round(v) : Math.round(v * 10) / 10).t
 function openEconomy() {
   if (!state || ui.overlayOpen()) return;
   running = false;
+  tut.flag('economy');
   const pl = state.players[0], { goods, span } = rates(state, 0);
   const g = k => goods[k] || { made: 0, used: 0, net: 0, madeBy: {}, usedBy: {} };
   // what residents ask for (per minute), by need – shows shortages even when the stock is empty
@@ -885,9 +904,11 @@ function openMenu() {
     ${hasGame ? (state.mapName && !String(state.mapName).startsWith('Seed ') || state.seed == null ? `<div class="ver seed">Map <b>${esc(state.mapName || 'Custom map')}</b>${state.seed != null ? ` · based on seed ${state.seed}` : ''}</div>` : `<div class="ver seed">Map seed <b>${state.seed}</b>${state.mapName ? ' (edited)' : ''}</div>`) : ''}
     ${hasGame && state.winner < 0 ? '<button data-a="resume" class="primary">Resume</button>' : ''}
     ${!hasGame && hasSave() ? '<button data-a="continue" class="primary">Continue</button>' : ''}
+    ${!hasGame && !hasSave() && !tutorialSeen() ? '<button data-a="tutorial" class="primary">🎓 Tutorial<br><small>New here? Start with a 5-minute guided game</small></button>' : ''}
     <button data-a="new">New game</button>
     ${hasGame ? `<button data-a="speed">Speed: ${speed}×</button>` : ''}
     ${hasGame && state.winner < 0 ? `<button data-a="aimode">Enemy: ${state.aiMode === 'friendly' ? (state.provoked ? '☮️ Friendly (provoked – fighting back)' : '☮️ Friendly') : '⚔️ Aggressive'}</button>` : ''}
+    ${hasGame || hasSave() || tutorialSeen() ? '<button data-a="tutorial">🎓 Tutorial</button>' : ''}
     <button data-a="help">How to play</button>
     <button data-a="builder">🗺️ Map builder</button>
     <div class="row">
@@ -908,6 +929,10 @@ function menuAction(a) {
     S.setAiMode(state, state.aiMode === 'friendly' ? 'aggressive' : 'friendly');
     saveModePref(state.aiMode);
     openMenu();
+  }
+  else if (a === 'tutorial') {
+    if (state && state.winner < 0 && !(state.tutorial && !state.tutorial.done) && !window.confirm('Start the tutorial? The current game will be lost.')) return;
+    startTutorial();
   }
   else if (a === 'speed') { speed = speed === 1 ? 1.5 : speed === 1.5 ? 2 : 1; openMenu(); }
   else if (a === 'help') {

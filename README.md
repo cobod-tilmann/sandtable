@@ -8,6 +8,15 @@ It is a Progressive Web App: plain HTML, CSS and JavaScript with no build step a
 Open the GitHub Pages URL in Safari on iPhone, tap **Share → Add to Home Screen**, then launch it from the icon.
 After the first launch it runs fully offline.
 
+## Tutorial (v0.5)
+
+Menu → 🎓 **Tutorial** starts a guided first game (fixed map, friendly enemy, a few extra resources).
+A card above the bottom panel explains one thing at a time, an arrow or a pulsing button shows what to tap,
+and the step moves on by itself once it is done: camera, selecting, gathering wood and food, training,
+a house, territory, a farm, residents and taxes, the economy view, a barracks, a swordsman, moving the army.
+New players (no save yet) see it as the first button. Progress is saved with the game; Skip ends it.
+Code: `js/tutorial.js` (steps in `STEPS`).
+
 ## Controls
 
 - Tap a unit to select it; double-tap selects all units of that type on screen; ⬚ then drag = box select
@@ -65,6 +74,7 @@ Note: on iPhone the Home Screen app and Safari have separate storage, and removi
 | `js/ai.js` | Computer opponent |
 | `js/render.js` | Canvas drawing, fog of war, minimap |
 | `js/input.js` | Touch/mouse gestures |
+| `js/tutorial.js` | Interactive tutorial: steps, guidance, card and arrow |
 | `js/ui.js`, `js/main.js` | HUD, command panel, menus, save/load, game loop |
 | `sw.js` | Service worker (offline cache) |
 
