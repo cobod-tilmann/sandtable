@@ -21,7 +21,7 @@ The tutorial game has its own save slot (`sandtable.tutorial.save`), so it never
 
 ☰ → ❓ Help: start/resume the tutorial, 🔗 **Production map** and 📖 How to play.
 The production map is built from `config.js` (recipes, mine/lumberjack sources, house needs, unit costs), so it stays in step with the game:
-sources → buildings → goods → processing → houses and units. Tap a node to light up everything upstream and downstream of it, with a short description; − / + zoom. Code: `js/flowmap.js`.
+producers (incl. villagers gathering by hand) → goods → processing → houses and units; the Chapel sits next to the houses it serves. Special sites (Trade Port, Abandoned Castle) are hidden until ✨ Special sites is switched on. Line ends are spread over each box's side to keep it readable. Tap a node to light up everything upstream and downstream of it, with a short description; − / + zoom. Code: `js/flowmap.js`.
 Code: `js/tutorial.js` (steps in `STEPS`).
 
 ## Controls

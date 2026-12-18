@@ -15,7 +15,7 @@ import { rates } from './stats.js';
 import * as MF from './mapfile.js';
 import { renderFlowMap } from './flowmap.js';
 
-const VERSION = 'v0.5.1';
+const VERSION = 'v0.5.2';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const TUT_SAVE_KEY = 'sandtable.tutorial.save'; // the tutorial game has its own slot and never replaces a real save

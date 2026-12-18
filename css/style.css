@@ -203,7 +203,7 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 .fm-legend { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; font-size: 11px; color: var(--muted); }
 .fm-k { padding: 2px 8px; border-radius: 8px; border: 1px solid var(--line); }
 .fm-k-src { background: #2b3a2a; } .fm-k-bld { background: #3a3224; } .fm-k-good { background: #24303f; border-radius: 10px; } .fm-k-use { background: #3a2433; }
-.fm-scroll { overflow: auto; -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y; max-height: 58vh; border: 1px solid var(--line); border-radius: 10px; background: rgba(0,0,0,0.25); text-align: left; }
+.fm-scroll { overflow: auto; -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y; max-height: 64vh; border: 1px solid var(--line); border-radius: 10px; background: rgba(0,0,0,0.25); text-align: left; }
 .fm-svg { display: block; }
 .fm-head { fill: var(--sand); font-size: 10px; text-anchor: middle; text-transform: uppercase; letter-spacing: 1px; }
 .fm-edge { fill: none; stroke: rgba(231, 201, 143, 0.35); stroke-width: 1.5; transition: opacity .2s, stroke .2s; }
@@ -221,3 +221,6 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 #overlay.wide { background: rgba(14,16,21,0.97); }
 .fm-scroll { background: #11141a; }
 .fm-z { width: 30px; height: 24px; border-radius: 8px; padding: 0 !important; font-size: 16px !important; line-height: 1; background: rgba(255,255,255,0.1); border: 1px solid var(--line); }
+.fm-sp { padding: 2px 8px !important; font-size: 11px !important; border-radius: 8px; border: 1px solid var(--line); background: rgba(255,255,255,0.06); color: var(--muted); }
+.fm-sp.on { background: rgba(231, 201, 143, 0.25); color: var(--text); }
+.fm-edge { stroke: rgba(231, 201, 143, 0.28); }
