@@ -1,0 +1,9 @@
+{
+  "name": "sandtable-relay",
+  "private": true,
+  "type": "module",
+  "description": "Lockstep relay for Sandtable multiplayer: rooms with invite codes, turns every 100 ms",
+  "scripts": { "start": "node relay.js" },
+  "engines": { "node": ">=18" },
+  "dependencies": { "ws": "^8.18.0" }
+}

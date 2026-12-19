@@ -32,8 +32,11 @@ export function record(state, owner, kind, good, amount, src) {
 }
 
 // { good: { made, used, net, madeBy: {src: perMin}, usedBy: {src: perMin} } }, all per minute
+// Read-only: the UI calls it, and in an online game the UI must not change the game state, so the buckets
+// are rolled forward on a copy.
 export function rates(state, owner) {
-  const st = statsOf(state, owner);
+  const saved = state.stats && state.stats[owner];
+  const st = saved ? { ...saved, hist: [...saved.hist] } : { start: state.time, t: Math.floor(state.time / BUCKET), cur: { made: {}, used: {} }, hist: [] };
   roll(state, st);
   const span = Math.max(BUCKET, Math.min(WINDOW, state.time - st.start, (st.hist.length + 1) * BUCKET));
   const per = 60 / span;

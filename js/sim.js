@@ -19,7 +19,7 @@ const SAVE_VERSION = 2;
 // goal: 'conquest' | 'res100' | 'res200' (see GOALS in config)
 // difficulty: 'easy' | 'normal' | 'hard' (see DIFFICULTY in config; only changes the computer opponent)
 // mapData: a custom map from the map builder (see mapfile.js) instead of a generated one
-export function newGame(seed = (Math.random() * 1e9) | 0, { aiMode = 'aggressive', goal = 'conquest', difficulty = 'normal', mapData = null } = {}) {
+export function newGame(seed = (Math.random() * 1e9) | 0, { aiMode = 'aggressive', goal = 'conquest', difficulty = 'normal', mapData = null, mp = false } = {}) {
   if (!DIFFICULTY[difficulty]) difficulty = 'normal';
   const map = mapData ? toGameMap(mapData) : generateMap(seed);
   if (mapData) seed = mapData.seed ?? null;
@@ -27,11 +27,11 @@ export function newGame(seed = (Math.random() * 1e9) | 0, { aiMode = 'aggressive
     version: SAVE_VERSION, seed, mapName: mapData ? mapData.name : null, time: 0, nextId: 1, map,
     ents: [], byId: new Map(), projectiles: [],
     players: [0, 1].map(i => ({ res: { ...START_RES }, pop: 0, popCap: 0, isAI: i === 1, lastAlert: -99 })),
-    explored: new Uint8Array(MAP_W * MAP_H),
+    exploredBy: [new Uint8Array(MAP_W * MAP_H), new Uint8Array(MAP_W * MAP_H)],   // per player (see updateFog)
     visible: new Uint8Array(MAP_W * MAP_H),
     fogT: 0, checkT: 0,
     winner: -1,
-    aiMode, provoked: false, goal, difficulty,
+    aiMode, provoked: false, goal, difficulty, mp,
     rng: rngSeed(seed),                // seeded random numbers for the simulation (det.js rand)
     territoryDirty: true, carts: [], corridors: {}, fx: [],
     events: [], dirtyTiles: [],
@@ -45,10 +45,12 @@ export function newGame(seed = (Math.random() * 1e9) | 0, { aiMode = 'aggressive
     for (let k = 0; k < 3; k++) spawnUnit(state, 'villager', p, sx + (k - 1) * 0.0, sy + (k - 1) * 1.0);
     tc.rally = null;
   }
-  for (const [k, v] of Object.entries(DIFFICULTY[difficulty].bonus)) state.players[1].res[k] += v;
+  if (mp) state.players[1].isAI = false;   // multiplayer: both sides are people, no AI and no difficulty bonus
+  else for (const [k, v] of Object.entries(DIFFICULTY[difficulty].bonus)) state.players[1].res[k] += v;
   // buildings placed in the map builder (unclaimed ones belong to nobody until claimed)
   for (const b of (mapData && mapData.buildings) || []) { const e = addBuilding(state, b.type, b.owner, b.tx, b.ty, true); if (BUILDINGS[b.type].special) initSite(state, e, b.opts || {}); }
   recountPop(state);
+  setViewer(state, 0);
   updateFog(state);
   return state;
 }
@@ -61,7 +63,7 @@ export function serialize(state) {
   return JSON.stringify({
     ...state, byId: undefined, events: [], dirtyTiles: [], visible: undefined, territory: undefined, territoryVersion: undefined, territoryDirty: true,
     map: { terrain: Array.from(m.terrain), res: Array.from(m.res), amt: Array.from(m.amt), fish: Array.from(m.fish || []), road: Array.from(m.road), wear: Array.from(m.wear), tcPos: m.tcPos },
-    explored: Array.from(state.explored),
+    explored: Array.from(state.exploredBy[0]), explored1: Array.from(state.exploredBy[1]), exploredBy: undefined, viewer: undefined,
   });
 }
 
@@ -80,13 +82,16 @@ export function deserialize(json) {
   };
   ensureRoadLayers(d.map);
   ensureWallLayers(d.map);
-  d.explored = Uint8Array.from(d.explored);
+  d.exploredBy = [Uint8Array.from(d.explored), d.explored1 ? Uint8Array.from(d.explored1) : new Uint8Array(n)];   // explored1: from the multiplayer version on
+  delete d.explored1;
+  setViewer(d, 0);
   d.visible = new Uint8Array(n);
   d.byId = new Map();
-  if (!DIFFICULTY[d.difficulty]) d.difficulty = 'normal';
-  if (!d.rng) d.rng = rngSeed((d.seed ?? 0) + Math.floor(d.time));   // saves from before the seeded generator   // saves from before v0.5.3
+  if (!DIFFICULTY[d.difficulty]) d.difficulty = 'normal';   // saves from before v0.5.3
+  if (!d.rng) d.rng = rngSeed((d.seed ?? 0) + Math.floor(d.time));   // saves from before the seeded generator
   d.events = []; d.dirtyTiles = []; d.projectiles = d.projectiles || []; d.carts = d.carts || []; d.fx = d.fx || [];
   for (const p of d.players) for (const g of ['wheat', 'flour', 'bread', 'iron', 'tools', 'wool', 'cloth', 'sheep', 'meat', 'fish']) p.res[g] = p.res[g] || 0;
+  for (const e of d.ents) if (e.deliverTo != null && !e.routes) { e.routes = [e.deliverTo]; delete e.deliverTo; }   // very old saves
   const wallsVersion = d.wallsVersion;   // re-marking footprints bumps it; gate guards compare it with their saved signature
   for (const e of d.ents) {
     d.byId.set(e.id, e);
@@ -226,7 +231,7 @@ export function canPlace(state, type, tx, ty, owner, opts = {}) { return !placeP
 
 // null if the building can go there, otherwise 'blocked' | 'territory'
 export function placeProblem(state, type, tx, ty, owner, opts = {}) {
-  if (!canPlaceTiles(state, type, tx, ty, opts)) return 'blocked';
+  if (!canPlaceTiles(state, type, tx, ty, owner, opts)) return 'blocked';
   if (BUILDINGS[type].fish) {
     let water = false;
     for (let y = ty - 2; y < ty + BUILDINGS[type].size + 2 && !water; y++) for (let x = tx - 2; x < tx + BUILDINGS[type].size + 2; x++) if (inBounds(x, y) && state.map.terrain[idx(x, y)] === 1) { water = true; break; }
@@ -243,7 +248,7 @@ function touchesRes(state, tx, ty, s, code) {
   return false;
 }
 
-function canPlaceTiles(state, type, tx, ty, { gap = 0, needExplored = false } = {}) {
+function canPlaceTiles(state, type, tx, ty, owner, { gap = 0, needExplored = false } = {}) {
   const s = BUILDINGS[type].size;
   for (let y = ty - gap; y < ty + s + gap; y++) for (let x = tx - gap; x < tx + s + gap; x++) {
     if (!inBounds(x, y)) return false;
@@ -251,7 +256,7 @@ function canPlaceTiles(state, type, tx, ty, { gap = 0, needExplored = false } = 
     const inner = x >= tx && y >= ty && x < tx + s && y < ty + s;
     if (inner) {
       if (state.map.terrain[i] !== 0 || state.map.res[i] || state.map.occ[i]) return false;
-      if (needExplored && !state.explored[i]) return false;
+      if (needExplored && !(state.exploredBy[owner] || state.explored)[i]) return false;
     } else if (state.map.occ[i] || state.map.res[i] === R.GOLD || state.map.res[i] === R.STONE || state.map.res[i] === R.IRON) return false;
   }
   return true;
@@ -262,7 +267,7 @@ function canPlaceTiles(state, type, tx, ty, { gap = 0, needExplored = false } = 
 // queue = true: villagers already building finish that first (used when placing several in a row)
 export function cmdPlaceBuilding(state, owner, type, tx, ty, builderIds, { queue = false } = {}) {
   const def = BUILDINGS[type];
-  const problem = placeProblem(state, type, tx, ty, owner, { needExplored: owner === 0 });
+  const problem = placeProblem(state, type, tx, ty, owner, { needExplored: !state.players[owner].isAI });
   if (problem) return { ok: false, reason: problem === 'territory' ? 'Outside your territory' : problem === 'nodeposit' ? 'A Mine needs iron, gold or stone within 5 tiles' : problem === 'notrees' ? 'No trees within 6 tiles' : problem === 'nowater' ? 'A Fishery must be built at the shore' : 'Cannot build there' };
   if (!canAfford(state, owner, def.cost)) return { ok: false, reason: 'Not enough ' + missing(state, owner, def.cost).join(' & ') };
   pay(state, owner, def.cost);
@@ -716,8 +721,9 @@ function updateClaims(state, dt) {
 
 function checkWin(state) {
   const goal = GOALS.find(g => g.id === state.goal);
-  if (goal && goal.residents && (state.players[0].residents || 0) >= goal.residents) {
-    state.winner = 0; state.events.push({ type: 'gameover', winner: 0, reason: 'residents' }); return;
+  if (goal && goal.residents) for (let p = 0; p < 2; p++) {
+    if (state.players[p].isAI || (state.players[p].residents || 0) < goal.residents) continue;
+    state.winner = p; state.events.push({ type: 'gameover', winner: p, reason: 'residents' }); return;
   }
   for (let p = 0; p < 2; p++) {
     const alive = state.ents.some(e => e.owner === p && !e.dead && (e.type === 'towncenter' || e.type === 'villager'));
@@ -725,10 +731,14 @@ function checkWin(state) {
   }
 }
 
+// explored land is kept per player (placement depends on it, so it is part of the simulation);
+// visible is only for the screen: what state.viewer (the player on this device, not saved) sees right now
 function updateFog(state) {
   const vis = state.visible; vis.fill(0);
+  const viewer = state.viewer || 0;
   for (const e of state.ents) {
-    if (e.owner !== 0 || e.dead) continue;
+    if (!(e.owner === 0 || e.owner === 1) || e.dead) continue;
+    const ex = state.exploredBy[e.owner], mark = e.owner === viewer;
     const sight = e.kind === 'u' ? UNITS[e.type].sight : (e.done ? BUILDINGS[e.type].sight : 2);
     const [cx, cy] = centerOf(e);
     const r = sight + (e.kind === 'b' ? e.size / 2 : 0);
@@ -737,13 +747,20 @@ function updateFog(state) {
     const r2 = r * r;
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
       const dx = x + 0.5 - cx, dy = y + 0.5 - cy;
-      if (dx * dx + dy * dy <= r2) { const i = y * MAP_W + x; vis[i] = 1; state.explored[i] = 1; }
+      if (dx * dx + dy * dy <= r2) { const i = y * MAP_W + x; ex[i] = 1; if (mark) vis[i] = 1; }
     }
   }
 }
 
+// the player whose view this device shows (fog, visibility); not part of the simulation and not saved
+export function setViewer(state, p) {
+  state.viewer = p;
+  state.explored = state.exploredBy[p];
+}
+
+// what the player on this device (state.viewer) sees; for the screen only
 export function isVisibleTo0(state, e) {
-  if (e.owner === 0) return true;
+  if (e.owner === (state.viewer || 0)) return true;
   if (e.kind === 'u') return state.visible[idx(Math.floor(e.x), Math.floor(e.y))] === 1;
   // buildings: seen once explored
   for (let y = e.ty; y < e.ty + e.size; y++) for (let x = e.tx; x < e.tx + e.size; x++) if (state.explored[idx(x, y)]) return true;
@@ -848,6 +865,7 @@ function updateUnit(state, u, dt) {
     u.boat = false; u.path = null;
   }
   u.cd = Math.max(0, u.cd - dt);
+  if (u.swing > 0) u.swing = Math.max(0, u.swing - dt);   // attack animation (here, not in the renderer: it is saved)
   u.moving = false; u.working = false; u.waitGate = false;
   if (u.onWall && !(u.task && u.task.k === 'post')) stepOff(state, u);
   if (def.fantasy) castSpells(state, u, dt);
@@ -1010,10 +1028,11 @@ export function damage(state, target, amount, attacker) {
   target.hp -= Math.max(1, amount - (def.armor || 0));
   target.hitT = 0.15;
   if (target.owner === 1 && attacker.owner === 0 && atPeace(state)) { state.provoked = true; state.events.push({ type: 'provoked' }); }
-  if (target.owner === 0 && attacker.owner === 1 && state.time - state.players[0].lastAlert > 20) {
-    state.players[0].lastAlert = state.time;
+  const tp = state.players[target.owner];
+  if (tp && !tp.isAI && attacker.owner !== target.owner && attacker.owner >= 0 && state.time - tp.lastAlert > 20) {
+    tp.lastAlert = state.time;
     const [x, y] = centerOf(target);
-    state.events.push({ type: 'attacked', x, y });
+    state.events.push({ type: 'attacked', owner: target.owner, x, y });
   }
   // retaliate
   if (target.kind === 'u' && attacker.id && !attacker.dead && attacker.kind === 'u' && UNITS[target.type].military && (!target.task || target.task.k === 'move' && target.owner === 1 || target.task.k === 'guard')) {

@@ -10,7 +10,7 @@ export function initUI() {
   let lastSig = '';
 
   function updateHud(state, extra) {
-    const p = state.players[0];
+    const p = state.players[state.viewer || 0];
     for (const r of RES_TYPES) resEls[r].textContent = Math.floor(p.res[r]);
     const popEl = $('r-pop');
     popEl.querySelector('b').textContent = `${p.pop}/${p.popCap}`;
@@ -19,12 +19,11 @@ export function initUI() {
     $('r-town').querySelector('b').textContent = (p.residents || 0) + (goal ? '/' + goal : '');
     $('r-town').firstChild.textContent = state.aiMode === 'friendly' && !state.provoked ? '☮️' : '🏘️';
     // goods row: only goods this town has ever had (keeps the row short on a phone)
-    p.seen = p.seen || {};
+    const seen = p.seen || {};   // kept by the simulation (economy.js)
     for (const g of ['wheat', 'flour', 'bread', 'iron', 'tools', 'wool', 'cloth', 'sheep', 'meat', 'fish']) {
       const el = $('g-' + g); if (!el) continue;
       const n = Math.floor(p.res[g] || 0);
-      if (n > 0) p.seen[g] = 1;
-      el.hidden = !p.seen[g];
+      el.hidden = !(seen[g] || n > 0);
       el.querySelector('b').textContent = n;
     }
     const t = Math.floor(state.time);

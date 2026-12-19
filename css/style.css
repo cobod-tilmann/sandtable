@@ -229,3 +229,10 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 .card .report-details { text-align: left; margin: 6px 0; font-size: 13px; color: var(--muted); }
 .card .report-details summary { cursor: pointer; padding: 4px 0; }
 .card .report-pre { color: #d9d2c3; max-height: 30vh; overflow: auto; }
+/* online play */
+#mp-badge { position: fixed; left: 50%; transform: translateX(-50%); top: calc(env(safe-area-inset-top, 0px) + 58px); z-index: 30; pointer-events: none;
+  background: rgba(20,24,30,0.78); color: #e8e2d4; font-size: 12px; padding: 3px 10px; border-radius: 12px; white-space: nowrap; }
+#mp-badge.wait { background: rgba(160,90,20,0.92); color: #fff; font-size: 14px; padding: 6px 14px; }
+.card .mp-code { font-size: 44px; font-weight: 700; letter-spacing: 10px; margin: 10px 0 14px; }
+.card .code-in { text-transform: uppercase; letter-spacing: 4px; text-align: center; flex: 1; margin: 0; }
+.card .mp-msg { color: #f0b060; }

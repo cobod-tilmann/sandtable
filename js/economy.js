@@ -104,6 +104,12 @@ export function updateEconomy(state, dt) {
   state.econT = (state.econT || 0) - dt;
   if (state.econT > 0) return;
   state.econT += ECON_STEP;
+  // goods each town has ever had (the HUD's goods row shows only those); kept here, not in the UI, so it is
+  // the same on every device in an online game
+  for (const pl of state.players) {
+    pl.seen = pl.seen || {};
+    for (const g in pl.res) if (pl.res[g] >= 1) pl.seen[g] = 1;
+  }
   for (let p = 0; p < state.players.length; p++) tickPlayer(state, p, ECON_STEP);
   updateCorridors(state);
   regrowFish(state);
@@ -267,9 +273,11 @@ export function supplierCandidates(state, consumer) {
     && (e.type === 'farm' ? ins.includes('wheat') : outputsOf(e).some(g => ins.includes(g))) && dist(e, consumer) <= ROUTE_RANGE);
 }
 // A supplier's receivers (ids). Older saves stored a single b.deliverTo.
+// Read-only (the UI calls it too, and in an online game the UI must not change the game state); changes always
+// assign a new array to b.routes.
+const NO_ROUTES = Object.freeze([]);
 export function routesOf(b) {
-  if (!b.routes) { b.routes = b.deliverTo ? [b.deliverTo] : []; delete b.deliverTo; }
-  return b.routes;
+  return b.routes || (b.deliverTo ? [b.deliverTo] : NO_ROUTES);
 }
 export const linkedSuppliers = (state, consumer) => state.ents.filter(e => e.kind === 'b' && !e.dead && e.done && routesOf(e).includes(consumer.id));
 const liveRoutes = (state, b) => routesOf(b).filter(id => { const e = alive(state, id); return e && !e.demolishing; });

@@ -103,4 +103,9 @@ Lockstep multiplayer needs every device to compute exactly the same game from th
 - Every player action is a command object applied by `js/commands.js` (`apply(state, { t, p, ... })`); the UI calls `issue()` and never changes the game state directly. Commands are checked against their sender (own units/buildings only).
 - Tests: `node tools/lockstep.js [seed] [min] [sites]` (two AI-vs-AI games side by side, full state hash every 30 s, one game saved and loaded halfway), `node tools/lockcmd.js [seed] [min]` (a scripted player acting only through JSON commands, applied with a delay on two games), `tools/enginehash.js` (run with `node` and `bun` and diff the output: V8 vs JavaScriptCore).
 - `index.html?debug` exposes the running game as `window.__st` for browser test scripts.
+- The UI must never change the game state itself (in an online game only commands may): read helpers such as `routesOf` and `rates` are read-only, and HUD-only data (`seen` goods) is kept by the simulation. `tools/browser/ui-readonly-sweep.py` opens every panel and screen and checks the state hash.
+
+## Online play (branch `mp-groundwork`)
+
+☰ → 🌐 Play online: one player hosts and gets a 4-letter code, the other joins. The relay in `server/` (see server/README.md) sends a turn with both players' commands every 100 ms; `js/net.js` runs the turns (6 ticks each) and sends a state hash every 50 turns, which the relay compares. A dropped player reconnects on its own and gets a snapshot from the other player. In online games commands are sent to the relay; the UI predicts their result on a copy of the state (`structuredClone`) for its messages. Fog of war (`exploredBy`) is kept per player; `state.viewer` (not saved) is the player on this device. No AI, no speed control, no autosave in online games.
 

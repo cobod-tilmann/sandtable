@@ -15,8 +15,9 @@ import { rates } from './stats.js';
 import * as MF from './mapfile.js';
 import { renderFlowMap } from './flowmap.js';
 import { apply } from './commands.js';
+import { connect, RELAY_KEY } from './net.js';
 
-const VERSION = 'v0.5.3';
+const VERSION = 'v0.6.0-dev';
 const SAVE_KEY = 'sandtable.save.v1';          // pre-0.1.1 single slot (still read as a fallback)
 const SLOT_KEYS = [0, 1, 2].map(i => `sandtable.autosave.${i}`); // rotating autosaves
 const TUT_SAVE_KEY = 'sandtable.tutorial.save'; // the tutorial game has its own slot and never replaces a real save
@@ -33,8 +34,16 @@ const ui = initUI();
 let state = null;
 // the player this device controls; every change to the game goes through issue() as a command object
 // (single player: applied at once; multiplayer later: sent to the relay and applied at the agreed tick)
-const ME = 0;
-const issue = cmd => apply(state, { p: ME, ...cmd });
+let ME = 0;
+// online game: { net, runner, code, status } (see net.js); null in single player
+let mp = null;
+// single player: run the command now. Online: send it to the relay (it runs on both devices at the same turn)
+// and, for the UI's messages, predict its result on a throw-away copy of the game.
+const issue = cmd => {
+  if (!mp) return apply(state, { p: ME, ...cmd });
+  mp.net.cmd(cmd);
+  try { return apply(structuredClone(state), { p: ME, ...cmd }); } catch (e) { return undefined; }
+};
 let running = false;
 let speed = 1;
 const cam = { x: 0, y: 0, z: 1.4, vx: 0, vy: 0 };
@@ -67,7 +76,7 @@ function centerOn(x, y) { const { W, H } = R.size; cam.x = x * TILE - W / 2 / ca
 const toWorld = (sx, sy) => [(cam.x + sx / cam.z) / TILE, (cam.y + sy / cam.z) / TILE];
 const toScreen = (wx, wy) => [(wx * TILE - cam.x) * cam.z, (wy * TILE - cam.y) * cam.z];
 // test hook: index.html?debug exposes the running game to test scripts (window.__st)
-if (/[?&]debug\b/.test(location.search)) window.__st = { get state() { return state; }, issue: c => issue(c), cam, sel, toScreen, ME };
+if (/[?&]debug\b/.test(location.search)) window.__st = { get state() { return state; }, issue: c => issue(c), cam, sel, toScreen, get ME() { return ME; }, get mp() { return mp; }, select: ids => select(ids), buildPanel: () => buildPanel(), openEconomy: () => openEconomy(), openFlowMap: () => openFlowMap(), reportText: t => reportText(t), startGame: s => startGame(s), stop: () => { running = false; } };
 
 // ---------- selection helpers ----------
 const selEnts = () => [...sel.selected].map(id => state.byId.get(id)).filter(Boolean);
@@ -102,7 +111,7 @@ function onTap(sx, sy) {
   if (sel.placing) {
     const s = BUILDINGS[sel.placing].size;
     const tx = Math.floor(wx - s / 2 + 0.5), ty = Math.floor(wy - s / 2 + 0.5);
-    const problem = S.placeProblem(state, sel.placing, tx, ty, 0, { needExplored: true });
+    const problem = S.placeProblem(state, sel.placing, tx, ty, ME, { needExplored: true });
     sel.ghost = { tx, ty, ok: !problem, problem };
     return;
   }
@@ -678,7 +687,7 @@ function confirmPlace() {
 // ---------- events ----------
 function handleEvents() {
   for (const ev of state.events) {
-    if (ev.type === 'attacked') { ui.toast('⚠️ You are under attack!', 'bad'); alert = { x: ev.x, y: ev.y, until: performance.now() + 6000 }; vibrate(80); }
+    if (ev.type === 'attacked' && (ev.owner == null || ev.owner === ME)) { ui.toast('⚠️ You are under attack!', 'bad'); alert = { x: ev.x, y: ev.y, until: performance.now() + 6000 }; vibrate(80); }
     else if (ev.type === 'corridorLost' && ev.owner === ME) ui.toast('💂 A patrol corridor lapsed – no watchmen on that route');
     else if (ev.type === 'townGrew' && ev.owner === ME) ui.toast(`🏘️ Your town grew – Town Center land radius now ${ev.radius}`);
     else if (ev.type === 'houseUp' && ev.owner === ME) ui.toast(`⬆️ A house became a ${HOUSE_TIERS[ev.tier].name}`);
@@ -733,12 +742,18 @@ function tick(now) {
   const rdt = Math.min(0.1, (now - last) / 1000);
   last = now;
   if (state) {
-    if (running) {
+    if (mp && mp.runner && mp.runner.state === state) {
+      // online: the game runs on even with the menu open; turns come from the relay (net.js runner)
+      mp.runner.advance(rdt);
+      handleEvents();
+      for (const id of [...sel.selected]) if (!state.byId.has(id)) sel.selected.delete(id);
+      mpStatus();
+    } else if (running) {
       // fixed steps of SIM_TICK, whatever the frame rate (same result on every device: needed for lockstep);
       // after a long stall at most MAX_TICKS_PER_FRAME are run and the rest is dropped (no spiral of death)
       simAcc += rdt * speed;
       let n = 0;
-      while (simAcc >= SIM_TICK && n < MAX_TICKS_PER_FRAME) { aiUpdate(state, 1, SIM_TICK); S.update(state, SIM_TICK); simAcc -= SIM_TICK; n++; }
+      while (simAcc >= SIM_TICK && n < MAX_TICKS_PER_FRAME) { if (state.players[1].isAI) aiUpdate(state, 1, SIM_TICK); S.update(state, SIM_TICK); simAcc -= SIM_TICK; n++; }
       if (n === MAX_TICKS_PER_FRAME) simAcc = 0;
       handleEvents();
       for (const id of [...sel.selected]) if (!state.byId.has(id)) sel.selected.delete(id);
@@ -767,8 +782,11 @@ function tick(now) {
 }
 
 // ---------- game lifecycle ----------
-function startGame(s) {
+function startGame(s, online = null) {
+  if (mp && mp.runner && mp.runner.state !== s && !online) leaveOnline();
+  if (!online) ME = 0;
   state = s;
+  S.setViewer(state, ME);
   requestPersistence();
   R.rebuildTerrain(state);
   select([]); sel.placing = null; sel.ghost = null; sel.inspect = null;
@@ -806,7 +824,7 @@ function resumeTutorial() {
 // so one corrupted or half-written save can't lose the game.
 let slotIdx = 0;
 function autosave() {
-  if (!state) return;
+  if (!state || state.mp) return;   // online games are not saved (the relay can restart a dropped player)
   if (state.tutorial) { saveTutorial(); return; }
   try {
     if (state.winner >= 0) { clearSaves(); return; }
@@ -946,9 +964,10 @@ function openMenu() {
     ${!hasGame && !hasSave() && !tutorialSeen() ? '<button data-a="tutorial" class="primary">🎓 Tutorial<br><small>New here? Start with a 5-minute guided game</small></button>' : ''}
     ${!hasGame && !hasSave() && hasTutorialSave() ? '<button data-a="tutresume" class="primary">🎓 Resume tutorial</button>' : ''}
     <button data-a="new">New game</button>
-    ${hasGame ? `<button data-a="speed">Speed: ${speed}×</button>` : ''}
-    ${hasGame && state.winner < 0 ? `<button data-a="aimode">Enemy: ${state.aiMode === 'friendly' ? (state.provoked ? '☮️ Friendly (provoked – fighting back)' : '☮️ Friendly') : '⚔️ Aggressive'}</button>` : ''}
-    ${hasGame && state.winner < 0 && !state.tutorial ? `<button data-a="difficulty">Difficulty: ${(DIFFICULTY[state.difficulty] || DIFFICULTY.normal).label}</button>` : ''}
+    ${mp ? `<button data-a="online">🌐 Online game ${mp.code ? '· ' + mp.code : ''}</button>` : '<button data-a="online">🌐 Play online<br><small>Two players, each on their own phone</small></button>'}
+    ${hasGame && !state.mp ? `<button data-a="speed">Speed: ${speed}×</button>` : ''}
+    ${hasGame && state.winner < 0 && !state.mp ? `<button data-a="aimode">Enemy: ${state.aiMode === 'friendly' ? (state.provoked ? '☮️ Friendly (provoked – fighting back)' : '☮️ Friendly') : '⚔️ Aggressive'}</button>` : ''}
+    ${hasGame && state.winner < 0 && !state.tutorial && !state.mp ? `<button data-a="difficulty">Difficulty: ${(DIFFICULTY[state.difficulty] || DIFFICULTY.normal).label}</button>` : ''}
     <button data-a="helpmenu">❓ Help</button>
     <button data-a="builder">🗺️ Map builder</button>
     <div class="row">
@@ -978,6 +997,7 @@ function menuAction(a) {
     openMenu();
   }
   else if (a === 'report') openReport();
+  else if (a === 'online') openOnline();
   else if (a === 'tutorial') startTutorial();
   else if (a === 'tutresume') resumeTutorial();
   else if (a === 'helpmenu') openHelp();
@@ -1005,6 +1025,102 @@ function openHelp() {
     <button data-a="back" class="small">Back</button>`);
   o.querySelectorAll('button').forEach(b => b.addEventListener('click', () => b.dataset.a === 'back' ? openMenu() : menuAction(b.dataset.a)));
 }
+// ---- Online play (two players, lockstep through the relay in server/relay.js) ----
+const relayDefault = () => {
+  try { const v = localStorage.getItem(RELAY_KEY); if (v) return v; } catch (e) { /* ignore */ }
+  const h = location.hostname;
+  return /^(localhost|127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h) ? `ws://${h}:8787` : '';
+};
+function leaveOnline() {
+  if (!mp) return;
+  try { mp.net.leave(); } catch (e) { /* ignore */ }
+  mp = null;
+  const b = document.getElementById('mp-badge'); if (b) b.remove();
+}
+function mpStatus() {
+  let b = document.getElementById('mp-badge');
+  if (!b) { b = document.createElement('div'); b.id = 'mp-badge'; document.body.appendChild(b); }
+  const r = mp.runner, waiting = mp.paused || (r.waitingSince != null && performance.now() - r.waitingSince > 600);
+  const text = waiting ? `⏳ ${mp.paused === 'reconnecting' ? 'Reconnecting…' : 'Waiting for the other player…'}` : `🌐 ${ME === 0 ? 'Blue' : 'Red'} · ${mp.net.rtt != null ? Math.round(mp.net.rtt) + ' ms' : '…'}`;
+  if (b.textContent !== text) { b.textContent = text; b.classList.toggle('wait', !!waiting); }
+}
+function openOnline() {
+  running = false;
+  if (mp && mp.runner) {
+    const o = ui.showOverlay(`<h2>🌐 Online game</h2>
+      <div class="ver">Code <b>${mp.code || '–'}</b> · you are ${ME === 0 ? '🔵 Blue (host)' : '🔴 Red (guest)'} · ${mp.net.rtt != null ? Math.round(mp.net.rtt) + ' ms' : 'no ping yet'}</div>
+      <button data-a="back" class="primary">Back to the game</button>
+      <button data-a="leave">Leave the game</button>`);
+    o.querySelector('[data-a=back]').addEventListener('click', () => { ui.hideOverlay(); running = true; last = performance.now(); });
+    o.querySelector('[data-a=leave]').addEventListener('click', () => { leaveOnline(); state = null; openMenu(); });
+    return;
+  }
+  let goal = 'conquest';
+  const render = (msg = '') => {
+    const o = ui.showOverlay(`<h2>🌐 Play online</h2>
+      <div class="ver">Two players, each on their own device. One hosts and gets a code, the other joins with it.</div>
+      <div class="opt-label">Server</div>
+      <input id="mp-url" class="report-in" placeholder="wss://your-server.example/sandtable" value="${esc(relayDefault())}" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <div class="opt-label">Goal (host)</div>
+      <div class="row">${GOALS.map(g => `<button data-g="${g.id}" class="${goal === g.id ? 'primary' : ''}">${g.label}</button>`).join('')}</div>
+      <button data-a="host" class="primary">Host a game</button>
+      <div class="row"><input id="mp-code" class="report-in code-in" placeholder="CODE" maxlength="4" autocapitalize="characters" autocorrect="off" spellcheck="false"><button data-a="join">Join</button></div>
+      ${msg ? `<div class="ver mp-msg">${msg}</div>` : ''}
+      <button data-a="back" class="small">Back</button>`);
+    const url = () => { const v = o.querySelector('#mp-url').value.trim(); try { localStorage.setItem(RELAY_KEY, v); } catch (e) { /* ignore */ } return v; };
+    o.querySelectorAll('[data-g]').forEach(b => b.addEventListener('click', () => { url(); goal = b.dataset.g; render(); }));
+    o.querySelector('[data-a=back]').addEventListener('click', () => { url(); openMenu(); });
+    o.querySelector('[data-a=host]').addEventListener('click', () => {
+      const u = url(); if (!u) return render('Enter the server address first');
+      const s = S.newGame(undefined, { mp: true, goal });
+      s.mapName = 'Online game';
+      startConnection(u, net => net.host(s, VERSION), true);
+    });
+    o.querySelector('[data-a=join]').addEventListener('click', () => {
+      const u = url(), code = o.querySelector('#mp-code').value.trim().toUpperCase();
+      if (!u) return render('Enter the server address first');
+      if (code.length !== 4) return render('The code has 4 letters');
+      startConnection(u, net => net.join(code, VERSION), false);
+    });
+    return o;
+  };
+  const waitScreen = (code) => {
+    const o = ui.showOverlay(`<h2>🌐 Waiting for a friend</h2>
+      <div class="ver">Tell them to open Sandtable → 🌐 Play online → enter this code:</div>
+      <div class="mp-code">${code}</div>
+      ${navigator.share ? '<button data-a="share">📤 Send the code</button>' : ''}
+      <button data-a="cancel" class="small">Cancel</button>`);
+    const sh = o.querySelector('[data-a=share]');
+    if (sh) sh.addEventListener('click', () => navigator.share({ text: `Play Sandtable with me: 🌐 Play online → code ${code}\n${location.origin + location.pathname}` }).catch(() => {}));
+    o.querySelector('[data-a=cancel]').addEventListener('click', () => { leaveOnline(); render(); });
+  };
+  function startConnection(u, first, hosting) {
+    leaveOnline();
+    const m = { net: null, runner: null, code: null, paused: null };
+    mp = m;
+    ui.showOverlay(`<h2>🌐 Connecting…</h2><div class="ver">${esc(u)}</div>`);
+    m.net = connect(u, {
+      onHosted: msg => { m.code = msg.code; waitScreen(msg.code); },
+      onStart: msg => {
+        const again = !!m.runner;
+        m.runner = msg.runner; m.code = m.code || m.net.code; m.paused = null;
+        ME = msg.p;
+        startGame(msg.state, m);
+        if (again) ui.toast('🌐 Back in the game');
+        else ui.toast(ME === 0 ? '🌐 Your friend joined – you are Blue' : '🌐 Joined – you are Red');
+      },
+      onPaused: msg => { m.paused = msg.reason === 'reconnecting' ? 'reconnecting' : 'other'; },
+      onResumed: () => { m.paused = null; },
+      onDesync: msg => { console.warn('desync', msg); ui.toast('⚠️ The two games got out of sync – please report this (Help → Report a problem)', 'bad'); },
+      onLeft: () => { if (mp === m) { ui.toast('🌐 The other player left the game', 'bad'); leaveOnline(); running = false; } },
+      onError: msg => { if (mp === m && !m.runner) { leaveOnline(); render('⚠️ ' + esc(msg.msg)); } else ui.toast('⚠️ ' + msg.msg, 'bad'); },
+      onClose: () => { if (mp === m && !m.runner) { leaveOnline(); render('⚠️ Could not reach the server'); } },
+    });
+    first(m.net);
+  }
+  render();
+}
+
 // ---- Report a problem: the player describes it, the game adds version, device, game and town details ----
 const mmss = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 function reportText(what) {
@@ -1166,8 +1282,10 @@ function gameOver(winner, reason) {
   autosave();
   const t = `${Math.floor(state.time / 60)}:${String(Math.floor(state.time % 60)).padStart(2, '0')}`;
   const goal = GOALS.find(g => g.id === state.goal);
-  const text = reason === 'residents' ? `Your town reached ${goal.residents} residents.` : winner === 0 ? 'The enemy has been wiped out.' : 'Your Town Center and villagers are gone.';
-  const o = ui.showOverlay(`<h1>${winner === 0 ? 'Victory!' : 'Defeat'}</h1>
+  const won = winner === ME;
+  const text = reason === 'residents' ? (won ? `Your town reached ${goal.residents} residents.` : `The other town reached ${goal.residents} residents first.`) : won ? 'The enemy has been wiped out.' : 'Your Town Center and villagers are gone.';
+  if (mp) leaveOnline();
+  const o = ui.showOverlay(`<h1>${won ? 'Victory!' : 'Defeat'}</h1>
     <p>${text}</p>
     <p class="ver">Game time ${t}</p>
     <button data-a="new" class="primary">New game</button>`);

@@ -228,7 +228,7 @@ export function createRenderer(canvas, mini) {
     if (ui.placing === 'chapel' && ui.ghost) serviceRing(ctx, ui.ghost.tx + 1, ui.ghost.ty + 1, BUILDINGS.chapel.service);
     // carts
     for (const c of state.carts || []) {
-      if (c.owner !== 0 && !state.visible[Math.floor(c.y) * MAP_W + Math.floor(c.x)]) continue;
+      if (c.owner !== (state.viewer || 0) && !state.visible[Math.floor(c.y) * MAP_W + Math.floor(c.x)]) continue;
       if (!inView(c.x * TILE, c.y * TILE)) continue;
       drawCart(ctx, c, now);
     }
@@ -261,7 +261,7 @@ export function createRenderer(canvas, mini) {
       if (e.kind === 'b' && BUILDINGS[e.type].special) continue;
       const [cx, cy] = e.kind === 'u' ? [e.x * TILE, e.y * TILE - 22 - (e.onWall ? 8 : 0)] : [(e.tx + e.size / 2) * TILE, e.ty * TILE - (e.type === 'tower' ? 26 : 6)];
       const w = e.kind === 'u' ? 18 : e.size * 18;
-      bar(ctx, cx - w / 2, cy, w, 3, e.hp / hp, e.owner === 0 ? '#5fd35f' : '#e0503c');
+      bar(ctx, cx - w / 2, cy, w, 3, e.hp / hp, e.owner === (state.viewer || 0) ? '#5fd35f' : '#e0503c');
     }
     // unclaimed buildings and special sites: flag, guards, claim progress
     for (const b of bs) {
@@ -274,7 +274,7 @@ export function createRenderer(canvas, mini) {
     }
     // status bubbles (own houses and production buildings)
     for (const b of bs) {
-      if (b.owner !== 0 || !b.done) continue;
+      if (b.owner !== (state.viewer || 0) || !b.done) continue;
       const icon = b.demolishing ? '🔨' : b.type === 'house' ? houseBubble(state, b) : BUILDINGS[b.type].prod ? prodBubble(b)
         : b.type === 'tradeport' ? { notrader: '👷', nogold: RES_ICON.gold }[portStatus(state, b)] : b.type === 'masonyard' && yardStatus(state, b) === 'nomason' ? '👷' : null;
       if (b.upgrade) bar(ctx, b.tx * TILE + 3, b.ty * TILE + 2, TILE - 6, 3, b.upgrade.t, '#c8c8d0');
@@ -428,7 +428,7 @@ function flowArrow(c, a, b, rgb, now) {
 // While placing a Watch Tower: patrol range (20 tiles) and lines to the other towers –
 // green = a patrol between them is possible, red = too far.
 export function towersInReach(state, gx, gy) {
-  return state.ents.filter(e => e.type === 'tower' && e.owner === 0 && !e.dead)
+  return state.ents.filter(e => e.type === 'tower' && e.owner === (state.viewer || 0) && !e.dead)
     .map(t => ({ t, d: Math.hypot(t.tx - gx, t.ty - gy) }));
 }
 function towerReach(c, state, g) {
@@ -465,7 +465,7 @@ function roadOrders(c, state) {
   if (!jobs || !jobs.length) return;
   c.setLineDash([4, 3]); c.lineWidth = 1.5;
   for (const j of jobs) {
-    if (j.owner !== 0) continue;
+    if (j.owner !== (state.viewer || 0)) continue;
     const x = (j.i % MAP_W) * TILE, y = ((j.i / MAP_W) | 0) * TILE;
     c.fillStyle = 'rgba(185,164,124,0.35)'; c.fillRect(x + 5, y + 5, TILE - 10, TILE - 10);
     if (j.t > 0) { c.fillStyle = 'rgba(185,164,124,0.9)'; c.fillRect(x + 5, y + 5, (TILE - 10) * Math.min(1, j.t / BUILD_ROAD_TIME), TILE - 10); }
@@ -753,7 +753,6 @@ function drawUnit(c, u, now, job) {
     }
   }
   c.restore();
-  if (u.swing > 0) u.swing -= 1 / 60;
 }
 
 // ---- walls and gates ----
